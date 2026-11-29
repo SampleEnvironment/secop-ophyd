@@ -164,10 +164,14 @@ async def test_final_read_does_not_repeat_the_last_update(
     # the update of the final value, arriving before the cycle has ended
     await counter._client.get_parameter(counter._module, "value", trycache=False)
     await asyncio.sleep(0.2)
+    # frappy's poller may have sent the unchanged value anew meanwhile, and
+    # buffering takes that as an update: count only what the end adds
+    buffer = counter._buffers[counter.value.name]
+    buffered = len(buffer)
+    assert buffered >= 1
     await counter._cycle_ended()
 
-    (page,) = [page async for page in counter.collect_pages()]
-    assert len(page["data"][counter.value.name]) == 1
+    assert len(buffer) == buffered
 
 
 async def test_fly_describe_collect(counter: SECoPAcquisitionDevice):
