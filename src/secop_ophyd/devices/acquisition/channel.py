@@ -42,6 +42,14 @@ class _ReadingBuffer:
     def last_timestamp(self) -> float | None:
         return float(self._timestamps[self._len - 1]) if self._len else None
 
+    @property
+    def last_value(self) -> Any:
+        """The value of the last reading; the buffer must not be empty."""
+        if self._objects is not None:
+            return self._objects[self._len - 1]
+        assert self._values is not None
+        return self._values[self._len - 1]
+
     def _grow(self) -> None:
         size = 2 * len(self._timestamps)
         timestamps = np.empty(size)
@@ -198,16 +206,35 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
             self._start_buffering()
 
     async def _cycle_ended(self) -> None:
-        """The cycle has ended: fetch the final 'value' and stop buffering."""
-        try:
-            # the update of the final value may only arrive after the status
-            # update: ask for it, so read() and the buffer have the result
-            if self._secclient is not None:
-                await self._secclient.get_parameter(
-                    self._module, "value", trycache=False
-                )
-        finally:
-            self._stop_buffering()
+        """The cycle has ended: stop buffering and fetch the final 'value'."""
+        buffering = bool(self._subscriptions)
+        self._stop_buffering()
+        if self._secclient is None:
+            return
+        # the update of the final value may only arrive after the status
+        # update: ask for it, so read() and the buffer have the result
+        await self._secclient.get_parameter(self._module, "value", trycache=False)
+        if buffering:
+            await self._buffer_final_value()
+
+    async def _buffer_final_value(self) -> None:
+        """Buffer the 'value' read at the end of the cycle, unless its update
+        was buffered already: the SEC node may give an unchanged value a new
+        timestamp on reading it, which would buffer it twice."""
+        signals = self._collected_signals()
+        buffers = [self._buffers[signal.name] for signal in signals]
+        readings = [
+            (await signal.read(cached=False))[signal.name] for signal in signals
+        ]
+        # a struct/tuple 'value' is one row: compare and append all members
+        # together, so they stay aligned
+        if all(
+            len(buffer) and np.array_equal(buffer.last_value, reading["value"])
+            for buffer, reading in zip(buffers, readings, strict=True)
+        ):
+            return
+        for buffer, reading in zip(buffers, readings, strict=True):
+            buffer.append(reading["value"], reading["timestamp"])
 
     # --- buffering -------------------------------------------------------
 

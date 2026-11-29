@@ -153,6 +153,23 @@ async def test_fly_collects_every_update(counter: SECoPAcquisitionDevice):
     assert [page async for page in counter.collect_pages()] == []
 
 
+async def test_final_read_does_not_repeat_the_last_update(
+    counter: SECoPAcquisitionDevice,
+):
+    # frappy stamps an unchanged value anew once its last change is older than
+    # 'omit_unchanged_within' (0.1 s): the read at the end of a cycle must not
+    # buffer the final value again if its update was buffered already
+    counter._clear_buffers()
+    counter._cycle_started(buffer=True)
+    # the update of the final value, arriving before the cycle has ended
+    await counter._client.get_parameter(counter._module, "value", trycache=False)
+    await asyncio.sleep(0.2)
+    await counter._cycle_ended()
+
+    (page,) = [page async for page in counter.collect_pages()]
+    assert len(page["data"][counter.value.name]) == 1
+
+
 async def test_fly_describe_collect(counter: SECoPAcquisitionDevice):
     description = await counter.describe_collect()
 
