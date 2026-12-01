@@ -712,7 +712,7 @@ wheels = [
 
 [[package]]
 name = "bluesky-tiled-plugins"
-version = "2.0.13"
+version = "2.0.14"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dask" },
@@ -729,9 +729,9 @@ dependencies = [
     { name = "tzlocal" },
     { name = "xarray" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e8/04/d94b93e8140a7fc92b9184d9b702e05d556ae98a513f07721cefd2346e58/bluesky_tiled_plugins-2.0.13.tar.gz", hash = "sha256:3eee99029b5848a6d6f0e6897dae0ae44ea791c656f27791fadaefb27c4fddd1", size = 127237, upload-time = "2026-11-02T23:38:01.036Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/a0/055d57d6b069596b5d195ad4734764f01ce3a039415db389eebb35950b68/bluesky_tiled_plugins-2.0.14.tar.gz", hash = "sha256:95526cafd8d46f73c00a18815c2335a7367f971735899216333df99ceae47632", size = 140378, upload-time = "2026-11-18T09:29:35.259Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/31/7a/8b671ecd1735d8da01a3b69d0b1298d9f633288b686bfc7896fdcadb05bc/bluesky_tiled_plugins-2.0.13-py3-none-any.whl", hash = "sha256:aeeb8c4f88beb114d75c310f24d5925966c3f2376ed6b28d536f4cee181e2751", size = 75327, upload-time = "2026-11-02T23:37:59.506Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/14/1e7b72b64997f08c7542500a9675f4824c4efa00c3596897d0fe3ebe60b8/bluesky_tiled_plugins-2.0.14-py3-none-any.whl", hash = "sha256:6721e03dff5de483d7ed4bc975fc86cba7c4ff7a59276d8957642c7c26e78c27", size = 86342, upload-time = "2026-11-18T09:29:33.887Z" },
 ]
 
 [[package]]
@@ -4233,7 +4233,7 @@ wheels = [
 
 [[package]]
 name = "ophyd-async"
-version = "0.21.4"
+version = "0.21.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bluesky" },
@@ -4248,9 +4248,9 @@ dependencies = [
     { name = "stamina" },
     { name = "velocity-profile" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7c/3d/2e82aaf2ba9ada463d6ae8cd947dca0cdd1d4130e2a98bb8842b92c29cf1/ophyd_async-0.21.4.tar.gz", hash = "sha256:158d3751c0f40b6e9a3788e38bdd8f7a3e7d084ace4fdd15ebf03e6856f95949", size = 699568, upload-time = "2026-11-10T16:43:39.338Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ab/64/6ff50f5422d9d73c7c7ac4386f9c514ea54f35fadb11b062aaff619f119c/ophyd_async-0.21.5.tar.gz", hash = "sha256:e369c13550d82e134f2abd4b9784f89204de4f201da23ebb628892c27829fd04", size = 758690, upload-time = "2026-11-18T12:43:47.431Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b9/84/bfd9f61643bc2ccfc4a90686353ac786496bb146027aced54d5d47fb363c/ophyd_async-0.21.4-py3-none-any.whl", hash = "sha256:817bdab1f5ec6044a7ce7496148a3e1aed0b23df72c8c161728525490773a0e4", size = 271474, upload-time = "2026-11-10T16:43:38.138Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/87/def907e88c84c42cae2580a5411ac7e916a62f54797e2683c5f93fc29890/ophyd_async-0.21.5-py3-none-any.whl", hash = "sha256:7a0f0084a5df9c66ef57177ae6e7ee327e5b75ebbef87d431adc3a855f15662d", size = 272046, upload-time = "2026-11-18T12:43:46.001Z" },
 ]
 
 [[package]]
@@ -6233,7 +6233,7 @@ wheels = [
 
 [[package]]
 name = "tiled"
-version = "0.2.21"
+version = "0.2.23"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx2" },
@@ -6248,9 +6248,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c7/f6/5bd7b29c185453bbd980eab8c33ddde244926ffca14c5a459aa077073276/tiled-0.2.21.tar.gz", hash = "sha256:ba36a7ce96391a10dfdeff08b0962bccf346ec515a20fe1df8b7ef983d12acaa", size = 3884519, upload-time = "2026-11-02T22:34:19.138Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/16/766fddf11c007e98e1c626270d916280bd826d9d7aa51e7a858dea11b9ae/tiled-0.2.23.tar.gz", hash = "sha256:4a3528de8d38b95540216c849c4af295b2fe0873ccc850d42e9d1c992578ce1b", size = 3945208, upload-time = "2026-11-25T11:54:02.475Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/98/d9a3d4bd5cea3f64a82aa9dfddeea1ec10d3aa7a9450da21f3a774c3d0ec/tiled-0.2.21-py3-none-any.whl", hash = "sha256:de34646b0d3463cad4849decdec71bb86b3fbb4679be6bd26da9d4665bdc21b5", size = 1944015, upload-time = "2026-11-02T22:34:16.579Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/85/182db45973dcc5c586aebbab62230b79b9058fd0fbdd55f1f7fb1fc6e3ea/tiled-0.2.23-py3-none-any.whl", hash = "sha256:449bcc3fd0ca8080f521e484798ac2b696d6e072b7817ea8aa1271cf4d53cb09", size = 1966856, upload-time = "2026-11-25T11:53:59.868Z" },
 ]
 
 [package.optional-dependencies]
