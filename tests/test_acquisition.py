@@ -730,6 +730,21 @@ async def test_buffered_complete_waits_through_hold(
     assert t_held + _samples(rest, buffered.t) == list(range(1, 41))
 
 
+async def test_buffered_cancelled_complete_stops_reading(
+    buffered: SECoPAcquisitionControllerDevice,
+):
+    await buffered.limit.set(1000)
+    await buffered.stage()
+    try:
+        await buffered.prepare(None)
+        await buffered.kickoff()
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(buffered.complete(), 0.2)
+        assert not buffered.t._reading and not buffered.spectrum._reading
+    finally:
+        await buffered.unstage()
+
+
 async def test_buffered_error_end_collects_the_last_samples(
     buffered: SECoPAcquisitionControllerDevice,
 ):
@@ -937,6 +952,24 @@ async def test_chunk_reader_continues_a_held_acquisition():
     # 'go' continues it: from the sample read last on
     assert await _read(reader) == [[3]]
     assert calls == [0, 1000, 2]
+
+
+async def test_chunk_reader_after_node_restart():
+    # a restarted node reports the id 0 until its first acquisition
+    calls: list[int] = []
+    reader = _reader(
+        [
+            _reply(5.0, 0, 2, [1, 2], complete=True),
+            _reply(0.0, 0, 0, [], complete=True),
+            _reply(0.1, 0, 1, [1]),
+        ],
+        calls,
+    )
+
+    assert await _read(reader) == [[1, 2]]
+    await reader.expect_new()
+    assert await _read(reader) == [[1]]
+    assert reader.acquisition == 0.1
 
 
 async def test_chunk_reader_keeps_chunks_of_a_failed_read():

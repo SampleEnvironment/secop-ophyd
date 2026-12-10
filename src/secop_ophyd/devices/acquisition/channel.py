@@ -185,18 +185,22 @@ class _ChunkReader:
         self.acquisition = acquisition
         self.position = 0
 
-    async def _request(self, start: int) -> tuple[Mapping[str, Any], float]:
+    async def _request(
+        self, start: int, skip_older: bool = True
+    ) -> tuple[Mapping[str, Any], float]:
         """The reply to ``get_data_since(start)``.
 
         SECoP replies carry no request id: after a timeout, the late reply to
         an earlier request can answer this one. Such a reply is skipped: its
-        'start' is not ``min(start, total)``, or it is of an acquisition older
-        than the one read (ids only grow).
+        'start' is not ``min(start, total)``, or (with ``skip_older``) it is of
+        an acquisition older than the one read, as ids only grow while the
+        node runs.
         """
         for _ in range(MAX_LATE_REPLIES):
             reply, timestamp = await self._fetch(start)
             older = (
-                self.acquisition is not None
+                skip_older
+                and self.acquisition is not None
                 and float(reply["acquisition"]) < self.acquisition
             )
             if reply["start"] == min(start, reply["total"]) and not older:
@@ -208,8 +212,9 @@ class _ChunkReader:
 
     async def probe(self) -> tuple[float, int, bool]:
         """The id of the latest acquisition, its number of samples and whether
-        it has ended, without fetching samples."""
-        reply, _ = await self._request(self.beyond)
+        it has ended, without fetching samples. Any id is taken: after a
+        restart, the node reports 0 until its first acquisition."""
+        reply, _ = await self._request(self.beyond, skip_older=False)
         return (
             float(reply["acquisition"]),
             int(reply["total"]),

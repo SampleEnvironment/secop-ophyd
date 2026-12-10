@@ -237,16 +237,16 @@ class _AcquisitionControl(
         channels = self._acquisition_channels()
         try:
             await self._wait_until_acquired(channels)
-        except asyncio.CancelledError:
-            # aborted: no more requests to the SEC node
-            self._acquiring = False
-            for channel in channels:
-                channel._stop_buffering()
-            raise
-        except BaseException:
+        except Exception:
             # the cycle failed: fetch what it recorded, but raise its error
             self._acquiring = False
             await self._end_channels(channels, raise_errors=False)
+            raise
+        except BaseException:
+            # cancelled: no more requests to the SEC node
+            self._acquiring = False
+            for channel in channels:
+                channel._stop_buffering()
             raise
         self._acquiring = False
         await self._end_channels(channels, raise_errors=True)
@@ -257,10 +257,17 @@ class _AcquisitionControl(
     ) -> None:
         """Tell the channels that the cycle has ended; raise the first error,
         or else log the errors."""
-        for result in await asyncio.gather(
-            *(channel._cycle_ended() for channel in channels),
-            return_exceptions=True,
-        ):
+        try:
+            results = await asyncio.gather(
+                *(channel._cycle_ended() for channel in channels),
+                return_exceptions=True,
+            )
+        except BaseException:
+            # cancelled, maybe before a channel got to stop
+            for channel in channels:
+                channel._stop_buffering()
+            raise
+        for result in results:
             if not isinstance(result, BaseException):
                 continue
             if raise_errors or isinstance(result, asyncio.CancelledError):
