@@ -280,8 +280,9 @@ class _AcquisitionControl(
         for channel in self._acquisition_channels():
             channel._stop_buffering()
         if self._acquiring:
-            self._acquiring = False
             await self.stop()
+            # only once stopped: a failed stop can be retried
+            self._acquiring = False
 
     def trigger(self) -> AsyncStatus:
         """Run one acquisition cycle: send 'go' and wait until it has ended."""
