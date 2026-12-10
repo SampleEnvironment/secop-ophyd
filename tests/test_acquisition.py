@@ -651,6 +651,9 @@ async def test_buffered_channels(buffered: SECoPAcquisitionControllerDevice):
 async def test_buffered_collect_while_running(
     buffered: SECoPAcquisitionControllerDevice, monkeypatch
 ):
+    # slow enough that a collect catches up with the samples long before the
+    # end, also on a loaded machine
+    await buffered.tick.set(0.03)
     await buffered.limit.set(30)
     commands = _spy_commands(monkeypatch, buffered._client)
     await buffered.stage()
@@ -706,6 +709,7 @@ async def test_buffered_complete_waits_through_hold(
     buffered: SECoPAcquisitionControllerDevice,
 ):
     client = buffered._client
+    await buffered.tick.set(0.03)
     await buffered.limit.set(40)
     await buffered.stage()
     try:
@@ -730,6 +734,19 @@ async def test_buffered_complete_waits_through_hold(
     assert t_held + _samples(rest, buffered.t) == list(range(1, 41))
 
 
+def _spy_requests(monkeypatch, client: AsyncSecopClient) -> list:
+    """The requests sent from now on."""
+    sent: list = []
+    request = client.request
+
+    async def spy(action, ident=None, data=None):
+        sent.append((action, ident))
+        return await request(action, ident, data)
+
+    monkeypatch.setattr(client, "request", spy)
+    return sent
+
+
 async def test_buffered_cancelled_complete_stops_reading(
     buffered: SECoPAcquisitionControllerDevice,
 ):
@@ -741,6 +758,63 @@ async def test_buffered_cancelled_complete_stops_reading(
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(buffered.complete(), 0.2)
         assert not buffered.t._reading and not buffered.spectrum._reading
+    finally:
+        await buffered.unstage()
+    # the cycle still ran on the node: unstage() stopped it
+    assert (await buffered.status_1.get_value(cached=False)) == "stopped"
+
+
+async def test_buffered_cancelled_while_ending_the_channels(
+    buffered: SECoPAcquisitionControllerDevice, monkeypatch
+):
+    await buffered.limit.set(1000)
+    await buffered.stage()
+    try:
+        await buffered.prepare(None)
+        await buffered.kickoff()
+
+        async def acquired(channels):
+            # delivered at the next await: the gather in _end_channels
+            current = asyncio.current_task()
+            assert current is not None
+            current.cancel()
+
+        monkeypatch.setattr(buffered, "_wait_until_acquired", acquired)
+        sent = _spy_requests(monkeypatch, buffered._client)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.ensure_future(buffered._finish_cycle())
+
+        assert not buffered.t._reading and not buffered.spectrum._reading
+        assert [page async for page in buffered.collect_pages()] == []
+        assert sent == []
+        monkeypatch.undo()
+    finally:
+        await buffered.unstage()
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit])
+async def test_buffered_interrupt_skips_the_final_fetch(
+    buffered: SECoPAcquisitionControllerDevice, monkeypatch, error
+):
+    await buffered.limit.set(1000)
+    await buffered.stage()
+    try:
+        await buffered.prepare(None)
+        await buffered.kickoff()
+
+        async def acquired(channels):
+            raise error()
+
+        monkeypatch.setattr(buffered, "_wait_until_acquired", acquired)
+        sent = _spy_requests(monkeypatch, buffered._client)
+        finish = buffered._finish_cycle()
+        # driven by hand: nothing may be awaited before the error comes out
+        with pytest.raises(error):
+            finish.send(None)
+
+        assert not buffered.t._reading and not buffered.spectrum._reading
+        assert sent == []
+        monkeypatch.undo()
     finally:
         await buffered.unstage()
 

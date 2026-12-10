@@ -243,8 +243,8 @@ class _AcquisitionControl(
             await self._end_channels(channels, raise_errors=False)
             raise
         except BaseException:
-            # cancelled: no more requests to the SEC node
-            self._acquiring = False
+            # cancelled: no more requests to the SEC node. The cycle still
+            # runs there, so unstage() stops it
             for channel in channels:
                 channel._stop_buffering()
             raise
@@ -270,7 +270,7 @@ class _AcquisitionControl(
         for result in results:
             if not isinstance(result, BaseException):
                 continue
-            if raise_errors or isinstance(result, asyncio.CancelledError):
+            if raise_errors or not isinstance(result, Exception):
                 raise result
             self._logger.error(f"Ending the cycle of {self.name} failed: {result}")
 
@@ -280,6 +280,7 @@ class _AcquisitionControl(
         for channel in self._acquisition_channels():
             channel._stop_buffering()
         if self._acquiring:
+            self._acquiring = False
             await self.stop()
 
     def trigger(self) -> AsyncStatus:
