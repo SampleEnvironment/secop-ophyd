@@ -325,8 +325,11 @@ the cycle has ended. ``prepare()`` must come before every ``kickoff()``.
 
 ``collect()`` writes the data of the cycle into a stream named after the device:
 
+- If the module has a ``get_data_since`` command (see
+  :ref:`chunked-acquisition-data`), the stream holds every sample of the
+  acquisition, one event per sample.
 - If the module has a ``get_data`` command, the stream holds its result.
-  ``get_data`` may return an ordinary SECoP array, not only the ``matrix``
+  ``get_data`` may return an ordinary SECoP array or the ``matrix``
   datatype the specification asks for.
 - Otherwise the device buffers every update of ``value`` the SEC node sends
   between ``kickoff()`` and ``complete()``, and the stream holds them all. How
@@ -334,7 +337,21 @@ the cycle has ended. ``prepare()`` must come before every ``kickoff()``.
   while acquiring, others only the final one.
 
 ``collect()`` can also run while the cycle is still running. Each call hands
-over the data gathered since the previous one.
+over the data gathered since the previous one. To record data while the
+acquisition runs, let bluesky collect periodically until ``complete()``
+returns:
+
+.. code-block:: python
+
+    def fly_live(det):
+        yield from bps.open_run()
+        yield from bps.stage(det)
+        yield from bps.prepare(det, None, wait=True)
+        yield from bps.kickoff(det, wait=True)
+        # collect every 2 s until the acquisition has ended
+        yield from bps.collect_while_completing([det], [det], flush_period=2)
+        yield from bps.unstage(det)
+        yield from bps.close_run()
 
 ``stop()`` ends a running cycle with the module's ``stop`` command. When the
 RunEngine pauses, the device stops a cycle that it started itself. On resume,
@@ -375,6 +392,42 @@ above. A role that is not a valid Python name, or that is already used on the
 controller, gets cleaned up: the role ``read`` becomes ``control.read_``. A
 warning names the attribute. A channel that no controller lists stays a module
 device of the node.
+
+.. _chunked-acquisition-data:
+
+Fetching Data While the Acquisition Runs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Some channels keep every sample of an acquisition and serve it in chunks with
+a ``get_data_since`` command (exported as ``_get_data_since``, for example by
+the interface class ``_BufferedAcquisitionChannel`` of nodebook's SEC nodes).
+``get_data_since(start)`` returns the samples from index ``start`` on, at most
+a node-defined number of them, together with the id of the acquisition, the
+number of samples recorded so far and whether the acquisition has ended. The
+samples come as a SECoP ``matrix``, whose sample dimension is the last one.
+
+For such a channel:
+
+- ``collect()`` hands over only the samples recorded since the previous call,
+  one event per sample, also while the acquisition runs. The pages of all
+  calls add up to the whole acquisition, without overlap. Each event is
+  stamped with the time of the reply it came in; for the time of each sample,
+  use the channel that records it (often the role ``t``), whose samples line
+  up by index with those of the other channels.
+- ``describe_collect()`` describes one sample, from the node description: it
+  fetches no data.
+- ``complete()`` waits until the acquisition has ended, not just until the
+  module has left ``BUSY``: a held acquisition goes on with the next ``go``.
+  If the acquisition ends in ``ERROR`` (for example with a full buffer),
+  ``complete()`` fetches the last samples before it raises, so a later
+  ``collect()`` still hands them over.
+- In a step scan, ``read()`` returns all samples of the latest acquisition,
+  fetched in chunks. Neither this nor ``describe()`` runs ``get_data``, whose
+  single reply can block the SEC node for long after a large acquisition.
+
+secop-ophyd remembers which acquisition it reads and how far, so any number of
+clients can fetch from the same channel. A new acquisition (one ``go`` that
+does not continue a held one) starts over at its first sample.
 
 .. note::
 

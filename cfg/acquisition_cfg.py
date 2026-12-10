@@ -63,6 +63,33 @@ Mod(
     "spectrum channel of 'spectrum_control'",
 )
 
+# channels that serve their samples in chunks with get_data_since
+
+Mod(
+    "buffered_control",
+    "frappy_modules.acquisition.FastController",
+    "controller of two buffered channels",
+    channels={"t": "buffered_t", "spectrum": "buffered_spectrum"},
+)
+
+Mod(
+    "buffered_t",
+    "frappy_modules.acquisition.BufferedChannel",
+    "time series channel of 'buffered_control'",
+)
+
+Mod(
+    "buffered_spectrum",
+    "frappy_modules.acquisition.BufferedSpectrumChannel",
+    "channel of 'buffered_control' with two numbers per sample",
+)
+
+Mod(
+    "buffered_counter",
+    "frappy_modules.acquisition.BufferedAcquisition",
+    "single-module acquisition serving its samples in chunks",
+)
+
 Mod(
     "lone_channel",
     "frappy_modules.acquisition.FastChannel",

@@ -21,6 +21,8 @@ from frappy.datatypes import (
     TupleOf,
 )
 
+from secop_ophyd.datatypes.matrix import is_matrix
+
 
 class DtypeNP(ABC):
     secop_dtype: DataType
@@ -48,6 +50,9 @@ class DtypeNP(ABC):
 def dt_factory(
     secop_dt: DataType, name: str = "", array_element: bool = False
 ) -> DtypeNP:
+    if is_matrix(secop_dt):
+        return MatrixNP(secop_dt, name, array_element)
+
     dt_class = secop_dt.__class__
 
     dt_converters = {
@@ -319,6 +324,50 @@ class TupleNP(DtypeNP):
                 for idx, np_dtype in enumerate(self.members)
             ]
         )
+
+
+class MatrixNP(DtypeNP):
+    """SECoP ``matrix``: a numpy array of the element type. Its shape is that
+    of the value, at most ``reversed(maxlen)``."""
+
+    def __init__(self, matrix_dt: DataType, name: str = "", array_element=False):
+        self.name: str = name
+        self.secop_dtype = matrix_dt
+        self.array_element = array_element
+        self.elementtype: str = np.dtype(matrix_dt.elementtype).str  # type: ignore
+        self.shape: list[int] = [
+            int(n) for n in reversed(matrix_dt.maxlen)  # type: ignore
+        ]
+
+    def make_numpy_dtype(self) -> tuple:
+        # the value has not been seen yet: a placeholder without samples, as
+        # the maximum shape can be far too large for a numpy dtype
+        return (self.name, self.elementtype, [0, *self.shape[1:]])
+
+    def make_concrete_numpy_dtype(self, value) -> tuple:
+        if value is None:
+            return self.make_numpy_dtype()
+        return (self.name, self.elementtype, list(np.shape(value)))
+
+    def make_numpy_compatible_list(self, value):
+        return np.asarray(value)
+
+    def make_secop_compatible_object(self, value) -> Any:
+        return np.asarray(value)
+
+
+def contains_matrix(dtype: DtypeNP) -> bool:
+    """Whether a value of ``dtype`` holds a matrix, whose shape is only known
+    from the value."""
+    if isinstance(dtype, MatrixNP):
+        return True
+    if isinstance(dtype, StructNP):
+        return any(contains_matrix(member) for member in dtype.members.values())
+    if isinstance(dtype, TupleNP):
+        return any(contains_matrix(member) for member in dtype.members)
+    if isinstance(dtype, ArrayNP):
+        return contains_matrix(dtype.members)
+    return False
 
 
 class ArrayNP(DtypeNP):

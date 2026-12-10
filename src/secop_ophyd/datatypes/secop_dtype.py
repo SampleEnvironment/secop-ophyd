@@ -28,8 +28,10 @@ from secop_ophyd.datatypes.numpy_dtypes import (
     ArrayNP,
     DtypeNP,
     EnumNP,
+    MatrixNP,
     StructNP,
     TupleNP,
+    contains_matrix,
     dt_factory,
 )
 
@@ -97,6 +99,13 @@ class SECoPdtype:
 
         self.max_depth: int = self.dtype_tree.max_depth
 
+        # the shape of a matrix is only known from a value
+        self._has_matrix: bool = contains_matrix(self.dtype_tree)
+
+        if isinstance(self.dtype_tree, MatrixNP):
+            self.shape = list(self.dtype_tree.shape)
+            self._is_array = True
+
         if isinstance(self.dtype_tree, EnumNP):
             self._is_enum = True
 
@@ -154,6 +163,8 @@ class SECoPdtype:
 
         if isinstance(self.dtype_tree, ArrayNP):
             describe_dict["dtype_numpy"] = self.dtype_tree.get_root_np_str()
+        elif isinstance(self.dtype_tree, MatrixNP):
+            describe_dict["dtype_numpy"] = self.dtype_tree.elementtype
 
         describe_dict["dtype"] = self.dtype
         describe_dict["shape"] = self.shape
@@ -164,7 +175,11 @@ class SECoPdtype:
     def _secop2numpy_array(self, value) -> np.ndarray:
         np_list = self.dtype_tree.make_numpy_compatible_list(value)
 
-        return np.array(np_list, dtype=self.numpy_dtype)
+        dtype = self.numpy_dtype
+        if self._has_matrix:
+            # the shape of a matrix member is that of this value
+            dtype = np.dtype(self.dtype_tree.make_concrete_numpy_dtype(value)[1])
+        return np.array(np_list, dtype=dtype)
 
     def secop2val(self, reading_val) -> Any:
         if self._is_composite:
@@ -231,6 +246,9 @@ class SECoPdtype:
             dt = self.dtype_tree.make_concrete_numpy_dtype(input_val)
 
             self.shape = dt[2]
+
+        elif isinstance(self.dtype_tree, MatrixNP) and input_val is not None:
+            self.shape = list(np.shape(input_val))
 
 
 class SECoPReading:

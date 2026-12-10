@@ -43,6 +43,9 @@ from secop_ophyd.devices.readable import (
 
 PrepareT_ = TypeVar("PrepareT_")
 
+# seconds between two checks whether a held acquisition has ended
+HOLD_POLL_INTERVAL = 0.5
+
 
 @dataclass
 class SECoPAcquisitionLogic(FlyableLogic[PrepareT_, None]):
@@ -80,7 +83,9 @@ class _AcquisitionControl(
     `SECoPAcquisitionControllerDevice` and `SECoPAcquisitionDevice`.
 
     One acquisition cycle runs from the 'go' command until 'status' leaves
-    BUSY. It can be run
+    BUSY. A channel with the command 'get_data_since' tells when its
+    acquisition has ended: a hold (status IDLE, e.g. HELD) does not end it, so
+    the cycle goes on through holds until it has. It can be run
 
     - step by step: ``trigger()`` runs one cycle, and ``read()`` then gives
       the result of each channel: its 'value' at the end of the cycle, and
@@ -92,6 +97,9 @@ class _AcquisitionControl(
     ``collect_pages()`` hands over the data of the cycles run as a flyer, one
     stream per channel, named after the channel:
 
+    - for a channel with a 'get_data_since' command: every sample of the
+      acquisition, one event each. Each call hands over the samples recorded
+      since the one before, also while the cycle runs.
     - for a channel with a 'get_data' command: the result of 'get_data'.
     - for one without: every update of 'value' the SEC node sent from
       ``kickoff()`` to ``complete()``, buffered by the channel.
@@ -179,6 +187,7 @@ class _AcquisitionControl(
         self._success = True
         self._stopped = False
         channels = self._acquisition_channels()
+        await asyncio.gather(*(channel._before_go() for channel in channels))
         for channel in channels:
             channel._cycle_started(buffer)
         self._acquiring = True
@@ -190,11 +199,35 @@ class _AcquisitionControl(
                 channel._stop_buffering()
             raise
 
+    async def _wait_until_acquired(
+        self, channels: list[SECoPAcquisitionChannelDevice]
+    ) -> None:
+        """Wait until the module has left BUSY, and the acquisition of every
+        channel with 'get_data_since' has ended: a held one goes on with the
+        next 'go'. Raise if the module is in ERROR or DISABLED."""
+        await self._wait_while_busy("Acquisition")
+        incremental = [channel for channel in channels if channel._incremental]
+        while incremental:
+            ended = await asyncio.gather(
+                *(channel._acquisition_ended() for channel in incremental)
+            )
+            if all(e is not False for e in ended):
+                for channel, e in zip(incremental, ended, strict=True):
+                    if e is None:
+                        self._logger.warning(
+                            f"{channel.name}: 'go' started no acquisition"
+                        )
+                return
+            # held: poll, and wait while it runs again
+            await asyncio.sleep(HOLD_POLL_INTERVAL)
+            await self._wait_while_busy("Acquisition")
+
     async def _finish_cycle(self) -> None:
-        """Wait until the cycle has ended, then fetch the final values."""
+        """Wait until the cycle has ended, then fetch the final values and
+        samples, also when it ended in ERROR."""
         channels = self._acquisition_channels()
         try:
-            await self._wait_while_busy("Acquisition")
+            await self._wait_until_acquired(channels)
         finally:
             self._acquiring = False
             for result in await asyncio.gather(

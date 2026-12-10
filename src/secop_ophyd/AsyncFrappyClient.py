@@ -29,6 +29,9 @@ from frappy.protocol.messages import (
     WRITEREQUEST,
 )
 
+# registers the SECoP datatype 'matrix' with frappy, for get_datatype()
+import secop_ophyd.datatypes.matrix  # noqa: F401
+
 T = TypeVar("T")
 
 

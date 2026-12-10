@@ -1,8 +1,10 @@
-"""Device for the interface class AcquisitionChannel, and the buffer of the
-updates it collects."""
+"""Device for the interface class AcquisitionChannel, the buffer of the
+updates it collects, and the reader of the samples a channel serves in chunks
+while its acquisition runs."""
 
 import logging
 import time as ttime
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +14,7 @@ from ophyd_async.core import Command, SignalR, SignalW
 from ophyd_async.core._utils import Callback
 
 from secop_ophyd.AsyncFrappyClient import AsyncSecopClient
+from secop_ophyd.datatypes.matrix import sample_shape
 from secop_ophyd.datatypes.secop_dtype import SECoPdtype, describedict_to_datakey
 from secop_ophyd.devices.connector import SECoPDeviceConnector
 from secop_ophyd.devices.readable import SECoPReadableDevice
@@ -115,6 +118,155 @@ class _ReadingBuffer:
         self.take(self._len)
 
 
+# replies in a row that answer earlier requests, before a fetch gives up
+MAX_LATE_REPLIES = 10
+
+
+@dataclass(frozen=True)
+class _Chunk:
+    """The samples of one 'get_data_since' reply."""
+
+    acquisition: float
+    # the samples, along axis 0
+    data: np.ndarray
+    timestamp: float
+
+
+class _ChunkReader:
+    """Reads the samples of an acquisition channel with its command
+    'get_data_since': each `read_new` returns the samples recorded since the
+    one before, so the data can be fetched while the acquisition runs.
+
+    ``get_data_since(start)`` returns the samples from index ``start`` on, at
+    most a node-defined number of them, as::
+
+        {"acquisition": <id>, "start": <index of the first sample>,
+         "total": <samples recorded so far>, "complete": <total is final>,
+         "data": <matrix of the samples>}
+
+    The id of an acquisition is its start time; every new one gets a larger
+    id. The SEC node keeps no state per client: the reader remembers the
+    acquisition it reads and the index of the next sample.
+
+    :param fetch: runs 'get_data_since' with the given start index, returns
+        its result and timestamp
+    :param beyond: a start index past any 'total': the reply has no samples
+    """
+
+    def __init__(
+        self,
+        fetch: Callable[[int], Awaitable[tuple[Mapping[str, Any], float]]],
+        beyond: int,
+        logger: logging.Logger,
+    ) -> None:
+        self._fetch = fetch
+        self.beyond = beyond
+        self._logger = logger
+        # the acquisition read, None before its first reply
+        self.acquisition: float | None = None
+        # index of the next sample to fetch
+        self.position = 0
+        # acquisitions up to this id (or below it, if not inclusive) are older
+        # than the one to read: 'go' has not started that one yet
+        self._old: float | None = None
+        self._old_inclusive = False
+
+    def _is_old(self, acquisition: float) -> bool:
+        if self._old is None:
+            return False
+        if self._old_inclusive:
+            return acquisition <= self._old
+        return acquisition < self._old
+
+    def _restart(self, acquisition: float | None) -> None:
+        self.acquisition = acquisition
+        self.position = 0
+
+    async def _request(self, start: int) -> tuple[Mapping[str, Any], float]:
+        """The reply to ``get_data_since(start)``.
+
+        SECoP replies carry no request id: after a timeout, the late reply to
+        an earlier request can answer this one. Such a reply is skipped: its
+        'start' is not ``min(start, total)``.
+        """
+        for _ in range(MAX_LATE_REPLIES):
+            reply, timestamp = await self._fetch(start)
+            if reply["start"] == min(start, reply["total"]):
+                return reply, timestamp
+        raise RuntimeError(
+            f"get_data_since({start}): {MAX_LATE_REPLIES} replies in a row "
+            f"answered earlier requests"
+        )
+
+    async def probe(self) -> tuple[float, int, bool]:
+        """The id of the latest acquisition, its number of samples and whether
+        it has ended, without fetching samples."""
+        reply, _ = await self._request(self.beyond)
+        return (
+            float(reply["acquisition"]),
+            int(reply["total"]),
+            bool(reply["complete"]),
+        )
+
+    async def expect_new(self) -> None:
+        """Before 'go': read the acquisition that 'go' starts from now on.
+
+        An acquisition that has ended is older than that one. One that has
+        not (it is held) is continued by 'go': it is the one to read, from the
+        sample read last if it was read before.
+        """
+        acquisition, _, complete = await self.probe()
+        self._old = acquisition
+        self._old_inclusive = complete
+        if complete:
+            self._restart(None)
+        elif acquisition != self.acquisition:
+            self._restart(acquisition)
+
+    async def has_ended(self) -> bool | None:
+        """Whether the acquisition to read has ended (its number of samples is
+        final); None if 'go' has not started it."""
+        acquisition, _, complete = await self.probe()
+        if self._is_old(acquisition):
+            return None
+        return complete
+
+    async def read_new(self) -> list[_Chunk]:
+        """The samples recorded since the last call, in chunks: fetches until
+        it has caught up with the samples recorded so far.
+
+        Returns nothing while 'go' has not started the acquisition. A reply of
+        another (newer) acquisition starts over at its first sample.
+        """
+        chunks: list[_Chunk] = []
+        while True:
+            reply, timestamp = await self._request(self.position)
+            acquisition = float(reply["acquisition"])
+            if self._is_old(acquisition):
+                return chunks
+            if acquisition != self.acquisition:
+                if self.acquisition is not None:
+                    self._logger.warning(
+                        f"A new acquisition started before the one read had "
+                        f"ended: reading the new one from its start "
+                        f"({self.position} samples of the old one read)"
+                    )
+                restarted = self.position != 0
+                self._restart(acquisition)
+                if restarted:
+                    # the reply is for an index of the other acquisition
+                    continue
+
+            data = np.asarray(reply["data"])
+            count = data.shape[0] if data.ndim else 0
+            if count:
+                chunks.append(_Chunk(acquisition, data, timestamp))
+            self.position = int(reply["start"]) + count
+            if self.position >= int(reply["total"]):
+                # caught up; a reply cut at the chunk size is fetched on at once
+                return chunks
+
+
 @dataclass(frozen=True)
 class AcquisitionGoal:
     """When an acquisition channel ends a cycle: the value given to
@@ -143,6 +295,13 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
     update of 'value' (unless it has 'get_data'), for the controller's
     ``collect_pages()``.
 
+    A module with the command 'get_data_since' (exported as
+    '_get_data_since', by the interface class '_BufferedAcquisitionChannel' of
+    nodebook) serves its samples in chunks while the acquisition runs. Then
+    each ``collect_pages()`` hands over the samples recorded since the one
+    before, one event per sample, and ``read()`` gives all samples of the
+    latest acquisition. Neither runs 'get_data'.
+
     `SECoPAcquisitionDevice` is a controller and a channel in one module.
     """
 
@@ -158,6 +317,12 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
     ):
         # the result of 'get_data' was collected after its cycle ended
         self._data_collected = False
+
+        # with 'get_data_since': the samples of the acquisition are read while
+        # it runs, and those not yet collected
+        self._chunk_reader: _ChunkReader | None = None
+        self._reading = False
+        self._pending: list[_Chunk] = []
 
         # signal name -> buffered updates
         self._buffers: dict[str, _ReadingBuffer] = {}
@@ -177,6 +342,39 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
         """The module's 'get_data' command, if it has one."""
         command = getattr(self, "get_data", None)
         return command if isinstance(command, Command) else None
+
+    @property
+    def _incremental(self) -> bool:
+        """Whether the module serves its samples in chunks while the
+        acquisition runs: it has the command 'get_data_since'. Not in mock
+        mode, where there is no SEC node to fetch from."""
+        return self._secclient is not None and isinstance(
+            getattr(self, "get_data_since", None), Command
+        )
+
+    def _get_data_since_type(self) -> Any:
+        """The SECoP datatype of 'get_data_since'."""
+        assert self._secclient is not None
+        commands = self._secclient.modules[self._module]["commands"]
+        return commands["get_data_since"]["datatype"]
+
+    @property
+    def _chunks(self) -> _ChunkReader:
+        """The reader of the samples, with 'get_data_since'."""
+        if self._chunk_reader is None:
+            self._chunk_reader = _ChunkReader(
+                self._fetch_since,
+                beyond=self._get_data_since_type().argument.max,
+                logger=self._logger,
+            )
+        return self._chunk_reader
+
+    async def _fetch_since(self, start: int) -> tuple[Mapping[str, Any], float]:
+        assert self._secclient is not None
+        result, qualifiers = await self._secclient.exec_command(
+            self._module, "get_data_since", start
+        )
+        return result, qualifiers.get("t", ttime.time())
 
     async def _apply_goal(self, value: AcquisitionGoal) -> None:
         """Write 'goal' and 'goal_enable'."""
@@ -198,19 +396,39 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
 
     # --- one cycle, as seen by the channel ---------------------------------
 
+    async def _before_go(self) -> None:
+        """Before 'go' starts a cycle: with 'get_data_since', note which
+        acquisition 'go' starts (or continues)."""
+        if self._incremental:
+            await self._chunks.expect_new()
+
     def _cycle_started(self, buffer: bool) -> None:
         """A cycle starts. With ``buffer``, buffer the updates of 'value' from
-        now on (unless the module has 'get_data')."""
+        now on (unless the module has 'get_data'), or with 'get_data_since',
+        read the samples of the acquisition."""
         self._data_collected = False
-        if buffer and self._get_data is None:
+        if not buffer:
+            return
+        if self._incremental:
+            self._reading = True
+        elif self._get_data is None:
             self._start_buffering()
 
+    async def _acquisition_ended(self) -> bool | None:
+        """With 'get_data_since': whether the acquisition of the cycle has
+        ended, which a hold does not; None if 'go' has not started it."""
+        return await self._chunks.has_ended()
+
     async def _cycle_ended(self) -> None:
-        """The cycle has ended: stop buffering and fetch the final 'value'."""
+        """The cycle has ended: stop buffering, fetch the final 'value', and
+        the samples not read yet (also after an ERROR end)."""
+        reading = self._reading
         buffering = bool(self._subscriptions)
         self._stop_buffering()
         if self._secclient is None:
             return
+        if reading:
+            self._pending.extend(await self._chunks.read_new())
         # the update of the final value may only arrive after the status
         # update: ask for it, so read() and the buffer have the result
         await self._secclient.get_parameter(self._module, "value", trycache=False)
@@ -270,6 +488,7 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
             self._subscriptions.append((signal, on_reading))
 
     def _stop_buffering(self) -> None:
+        self._reading = False
         for signal, callback in self._subscriptions:
             signal.clear_sub(callback)
         self._subscriptions.clear()
@@ -277,6 +496,7 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
     def _clear_buffers(self) -> None:
         for buffer in self._buffers.values():
             buffer.clear()
+        self._pending.clear()
 
     # --- get_data --------------------------------------------------------
 
@@ -316,25 +536,80 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
         )
         return describedict_to_datakey({**res_type.get_datakey(), "source": source})
 
+    # --- get_data_since --------------------------------------------------
+
+    async def _read_samples(self) -> Reading:
+        """All samples of the latest acquisition so far, fetched in chunks
+        with 'get_data_since' (one large 'get_data' reply could block the SEC
+        node for long)."""
+        reader = _ChunkReader(self._fetch_since, self._chunks.beyond, self._logger)
+        chunks = await reader.read_new()
+        # if another acquisition started meanwhile, only its samples
+        arrays = [c.data for c in chunks if c.acquisition == reader.acquisition]
+        if arrays:
+            value = np.concatenate(arrays)
+        else:
+            matrix = self._get_data_since_type().result.members["data"]
+            value = np.empty((0, *sample_shape(matrix)), np.dtype(matrix.elementtype))
+        timestamp = chunks[-1].timestamp if chunks else ttime.time()
+        return Reading(value=value, timestamp=timestamp)
+
+    def _samples_datakey(self, shape: list[int]) -> DataKey:
+        """The data key of samples from 'get_data_since', of the given shape.
+        Its numpy type and unit are those of the channel's samples."""
+        assert self._secclient is not None
+        matrix = self._get_data_since_type().result.members["data"]
+        dtype = np.dtype(matrix.elementtype)
+        describe_dict: dict[str, Any] = {
+            "dtype": (
+                "array" if shape else "integer" if dtype.kind in "iu" else "number"
+            ),
+            "dtype_numpy": dtype.str,
+            "shape": shape,
+            "source": (
+                f"{self._secclient.uri}:{self._secclient.nodename}:{self._module}"
+                f":get_data_since"
+            ),
+            "SECOP_datainfo": str(matrix.export_datatype()),
+        }
+        value = self._secclient.modules[self._module]["parameters"].get("value", {})
+        if unit := value.get("datainfo", {}).get("unit"):
+            describe_dict["units"] = unit
+        return describedict_to_datakey(describe_dict)
+
     async def read(self) -> dict[str, Reading]:
         """The readings of the module, and the result of 'get_data' if the
-        module has that command."""
+        module has that command: with 'get_data_since', all samples of the
+        latest acquisition, fetched in chunks."""
         reading = await super().read()
-        if (get_data := self._get_data) is not None:
+        if self._incremental:
+            reading[self._get_data_key()] = await self._read_samples()
+        elif (get_data := self._get_data) is not None:
             reading[self._get_data_key()] = await self._get_data_reading(get_data)
         return reading
 
     async def describe(self) -> dict[str, DataKey]:
         description = await super().describe()
-        if (get_data := self._get_data) is not None:
+        if self._incremental:
+            # the samples recorded so far, without fetching them
+            _, total, _ = await self._chunks.probe()
+            matrix = self._get_data_since_type().result.members["data"]
+            description[self._get_data_key()] = self._samples_datakey(
+                [total, *sample_shape(matrix)]
+            )
+        elif (get_data := self._get_data) is not None:
             description[self._get_data_key()] = await self._get_data_datakey(get_data)
         return description
 
     # --- collecting ------------------------------------------------------
 
     async def _describe_stream(self) -> dict[str, DataKey]:
-        """The data keys of the channel's collected stream: the result of
-        'get_data', or the updates of 'value'."""
+        """The data keys of the channel's collected stream: one sample from
+        'get_data_since', the result of 'get_data', or the updates of
+        'value'."""
+        if self._incremental:
+            matrix = self._get_data_since_type().result.members["data"]
+            return {self._get_data_key(): self._samples_datakey(sample_shape(matrix))}
         if (get_data := self._get_data) is not None:
             return {self._get_data_key(): await self._get_data_datakey(get_data)}
         data_keys: dict[str, DataKey] = {}
@@ -344,6 +619,11 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
 
     async def _collect_page(self, cycle_running: bool) -> PartialEventPage | None:
         """The data collected since the last call, or None if there is none."""
+        if self._incremental:
+            if self._reading:
+                self._pending.extend(await self._chunks.read_new())
+            return self._take_samples()
+
         if (get_data := self._get_data) is not None:
             if self._data_collected:
                 # the result of this cycle was already handed over
@@ -372,3 +652,21 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
             data[signal.name], timestamps[signal.name] = buffer.take(count)
             time = time or timestamps[signal.name]
         return PartialEventPage(data=data, timestamps=timestamps, time=time)
+
+    def _take_samples(self) -> PartialEventPage | None:
+        """The samples read with 'get_data_since' and not collected yet: one
+        event per sample, stamped with the time of the reply it came in."""
+        if not self._pending:
+            return None
+        key = self._get_data_key()
+        data: list[Any] = []
+        timestamps: list[float] = []
+        for chunk in self._pending:
+            # scalars as Python numbers, arrays as one ndarray per sample
+            samples = chunk.data.tolist() if chunk.data.ndim == 1 else list(chunk.data)
+            data.extend(samples)
+            timestamps.extend([chunk.timestamp] * len(samples))
+        self._pending.clear()
+        return PartialEventPage(
+            data={key: data}, timestamps={key: timestamps}, time=list(timestamps)
+        )

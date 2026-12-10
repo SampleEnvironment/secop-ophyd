@@ -23,6 +23,8 @@ from frappy.datatypes import (
 )
 from ophyd_async.core._utils import StrictEnum
 
+from secop_ophyd.datatypes.matrix import is_matrix
+
 
 def secop_enum_name_to_python(member_name: str) -> str:
     """Convert SECoP enum member name to Python identifier.
@@ -66,11 +68,16 @@ COMMAND_DTYPE_MAPPING: dict[type[DataType], type] = {
 
 def command_dtype_to_python_type(datatype: DataType) -> type:
     """Map a SECoP command argument/result datatype to a plain python type."""
+    if is_matrix(datatype):
+        return np.ndarray
     return COMMAND_DTYPE_MAPPING[datatype.__class__]
 
 
 def is_numeric_array(datatype: DataType | None) -> bool:
-    """Whether ``datatype`` is a (possibly nested) array of numbers or bools."""
+    """Whether ``datatype`` is a (possibly nested) array of numbers or bools,
+    or a matrix."""
+    if is_matrix(datatype):
+        return True
     if not isinstance(datatype, ArrayOf):
         return False
     while isinstance(datatype, ArrayOf):
