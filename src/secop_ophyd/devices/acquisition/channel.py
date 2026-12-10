@@ -228,13 +228,15 @@ class _ChunkReader:
         not (it is held) is continued by 'go': it is the one to read, from the
         sample read last if it was read before.
         """
-        acquisition, _, complete = await self.probe()
-        self._old = acquisition
-        self._old_inclusive = complete
-        if complete:
-            self._restart(None)
-        elif acquisition != self.acquisition:
-            self._restart(acquisition)
+        # not while a read is under way: it moves the position too
+        async with self._lock:
+            acquisition, _, complete = await self.probe()
+            self._old = acquisition
+            self._old_inclusive = complete
+            if complete:
+                self._restart(None)
+            elif acquisition != self.acquisition:
+                self._restart(acquisition)
 
     async def has_ended(self) -> bool | None:
         """Whether the acquisition to read has ended (its number of samples is

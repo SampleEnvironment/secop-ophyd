@@ -819,6 +819,34 @@ async def test_buffered_interrupt_skips_the_final_fetch(
         await buffered.unstage()
 
 
+async def test_buffered_failed_request_leaves_the_cycle_to_unstage(
+    buffered: SECoPAcquisitionControllerDevice, monkeypatch
+):
+    await buffered.limit.set(1000)
+    await buffered.stage()
+    try:
+        await buffered.prepare(None)
+        await buffered.kickoff()
+
+        async def acquired(channels):
+            # e.g. no reply while polling a held acquisition
+            raise TimeoutError("no reply")
+
+        monkeypatch.setattr(buffered, "_wait_until_acquired", acquired)
+        sent = _spy_requests(monkeypatch, buffered._client)
+        with pytest.raises(TimeoutError):
+            await buffered.complete()
+
+        # the node did not end the cycle: no final fetch
+        assert not buffered.t._reading and not buffered.spectrum._reading
+        assert sent == []
+        monkeypatch.undo()
+    finally:
+        await buffered.unstage()
+    # the cycle still ran on the node: unstage() stopped it
+    assert (await buffered.status_1.get_value(cached=False)) == "stopped"
+
+
 async def test_buffered_error_end_collects_the_last_samples(
     buffered: SECoPAcquisitionControllerDevice,
 ):

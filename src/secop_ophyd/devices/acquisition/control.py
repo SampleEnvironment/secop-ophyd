@@ -237,14 +237,14 @@ class _AcquisitionControl(
         channels = self._acquisition_channels()
         try:
             await self._wait_until_acquired(channels)
-        except Exception:
-            # the cycle failed: fetch what it recorded, but raise its error
-            self._acquiring = False
-            await self._end_channels(channels, raise_errors=False)
-            raise
-        except BaseException:
-            # cancelled: no more requests to the SEC node. The cycle still
-            # runs there, so unstage() stops it
+        except BaseException as error:
+            if isinstance(error, Exception) and not self._success:
+                # ended in ERROR: fetch what it recorded, but raise its error
+                self._acquiring = False
+                await self._end_channels(channels, raise_errors=False)
+                raise
+            # cancelled, or a request failed: no more requests to the SEC
+            # node. The cycle may still run there, so unstage() stops it
             for channel in channels:
                 channel._stop_buffering()
             raise
