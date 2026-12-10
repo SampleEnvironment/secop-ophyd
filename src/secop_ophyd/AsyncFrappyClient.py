@@ -35,6 +35,9 @@ T = TypeVar("T")
 class AsyncSecopClient(ProxyClient):
     """Native asyncio SECoP client — no asyncio.to_thread() calls."""
 
+    max_message_size = 16 * 1024 * 1024  # 16MB
+    """16MB maximum message size."""
+
     reconnect_timeout = 10
     PREDEFINED_NAMES = set(frappy.params.PREDEFINED_ACCESSIBLES)
     _max_error_count = 10
@@ -350,7 +353,7 @@ class AsyncSecopClient(ProxyClient):
         while not self._shutdown.is_set():
             try:
                 self._reader, self._writer = await asyncio.open_connection(
-                    self.host, int(self.port)
+                    self.host, int(self.port), limit=self.max_message_size
                 )
                 self._writer.write((IDENTREQUEST + "\n").encode("utf-8"))
                 await self._writer.drain()

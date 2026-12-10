@@ -3,9 +3,68 @@ import asyncio
 
 import pytest
 from frappy.client import CacheItem
-from frappy.protocol.messages import READREQUEST
+from frappy.protocol.interface import decode_msg, encode_msg_frame
+from frappy.protocol.messages import COMMANDREQUEST, READREQUEST
 
 from secop_ophyd.AsyncFrappyClient import AsyncSecopClient
+
+
+@pytest.fixture
+async def large_reply_server():
+    # Larger than asyncio's default 64 KiB stream limit.
+    payload = "x" * (96 * 1024)
+
+    async def serve(reader, writer):
+        try:
+            while line := await reader.readline():
+                if line == b"*IDN?\n":
+                    reply = b"ISSE,SECoP,1.0\n"
+                else:
+                    action, ident, _ = decode_msg(line.strip())
+                    if action == "describe":
+                        reply = encode_msg_frame("describing", None, {"modules": {}})
+                    elif action == "activate":
+                        reply = encode_msg_frame("active", None)
+                    elif action == COMMANDREQUEST:
+                        reply = encode_msg_frame("done", ident, [payload, {}])
+                    else:
+                        raise AssertionError(f"Unexpected request: {action}")
+                writer.write(reply)
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
+        yield server.sockets[0].getsockname()[1], payload
+
+
+@pytest.mark.parametrize("use_default_limit", [True, False], ids=["64KiB", "16MiB"])
+async def test_large_reply_message_size(large_reply_server, logger, use_default_limit):
+    port, payload = large_reply_server
+    client = AsyncSecopClient("127.0.0.1", str(port), log=logger)
+    errors: list[Exception] = []
+
+    def handleError(exc):
+        errors.append(exc)
+
+    client.register_callback(None, handleError)
+    if use_default_limit:
+        client.max_message_size = 64 * 1024
+    try:
+        await client.connect()
+        if use_default_limit:
+            with pytest.raises(ConnectionError, match="connection closed"):
+                await client.request(COMMANDREQUEST, "test:get_data")
+            assert any(
+                isinstance(exc, ValueError) and "limit" in str(exc) for exc in errors
+            )
+        else:
+            _, _, result = await client.request(COMMANDREQUEST, "test:get_data")
+            assert result == [payload, {}]
+            assert errors == []
+    finally:
+        await client.disconnect(True)
 
 
 async def test_asycnc_secopclient_conn(cryo_sim, async_frappy_client: AsyncSecopClient):
