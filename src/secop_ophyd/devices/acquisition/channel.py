@@ -2,6 +2,7 @@
 updates it collects, and the reader of the samples a channel serves in chunks
 while its acquisition runs."""
 
+import asyncio
 import logging
 import time as ttime
 from collections.abc import Awaitable, Callable, Mapping
@@ -134,7 +135,7 @@ class _Chunk:
 
 class _ChunkReader:
     """Reads the samples of an acquisition channel with its command
-    'get_data_since': each `read_new` returns the samples recorded since the
+    'get_data_since': each `read_new` adds the samples recorded since the
     one before, so the data can be fetched while the acquisition runs.
 
     ``get_data_since(start)`` returns the samples from index ``start`` on, at
@@ -170,6 +171,8 @@ class _ChunkReader:
         # than the one to read: 'go' has not started that one yet
         self._old: float | None = None
         self._old_inclusive = False
+        # one read at a time: each continues where the one before stopped
+        self._lock = asyncio.Lock()
 
     def _is_old(self, acquisition: float) -> bool:
         if self._old is None:
@@ -187,11 +190,16 @@ class _ChunkReader:
 
         SECoP replies carry no request id: after a timeout, the late reply to
         an earlier request can answer this one. Such a reply is skipped: its
-        'start' is not ``min(start, total)``.
+        'start' is not ``min(start, total)``, or it is of an acquisition older
+        than the one read (ids only grow).
         """
         for _ in range(MAX_LATE_REPLIES):
             reply, timestamp = await self._fetch(start)
-            if reply["start"] == min(start, reply["total"]):
+            older = (
+                self.acquisition is not None
+                and float(reply["acquisition"]) < self.acquisition
+            )
+            if reply["start"] == min(start, reply["total"]) and not older:
                 return reply, timestamp
         raise RuntimeError(
             f"get_data_since({start}): {MAX_LATE_REPLIES} replies in a row "
@@ -231,19 +239,24 @@ class _ChunkReader:
             return None
         return complete
 
-    async def read_new(self) -> list[_Chunk]:
-        """The samples recorded since the last call, in chunks: fetches until
-        it has caught up with the samples recorded so far.
+    async def read_new(self, into: list[_Chunk]) -> None:
+        """Add the samples recorded since the last call to ``into``, in
+        chunks: fetches until it has caught up with the samples recorded so
+        far. Each chunk is added as it arrives, so none is lost if a later
+        request fails.
 
-        Returns nothing while 'go' has not started the acquisition. A reply of
+        Adds nothing while 'go' has not started the acquisition. A reply of
         another (newer) acquisition starts over at its first sample.
         """
-        chunks: list[_Chunk] = []
+        async with self._lock:
+            await self._read_new(into)
+
+    async def _read_new(self, into: list[_Chunk]) -> None:
         while True:
             reply, timestamp = await self._request(self.position)
             acquisition = float(reply["acquisition"])
             if self._is_old(acquisition):
-                return chunks
+                return
             if acquisition != self.acquisition:
                 if self.acquisition is not None:
                     self._logger.warning(
@@ -259,12 +272,18 @@ class _ChunkReader:
 
             data = np.asarray(reply["data"])
             count = data.shape[0] if data.ndim else 0
+            total = int(reply["total"])
             if count:
-                chunks.append(_Chunk(acquisition, data, timestamp))
+                into.append(_Chunk(acquisition, data, timestamp))
+            elif self.position < total:
+                raise RuntimeError(
+                    f"get_data_since({self.position}) returned no samples, "
+                    f"but {total} are recorded"
+                )
             self.position = int(reply["start"]) + count
-            if self.position >= int(reply["total"]):
+            if self.position >= total:
                 # caught up; a reply cut at the chunk size is fetched on at once
-                return chunks
+                return
 
 
 @dataclass(frozen=True)
@@ -428,7 +447,7 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
         if self._secclient is None:
             return
         if reading:
-            self._pending.extend(await self._chunks.read_new())
+            await self._chunks.read_new(self._pending)
         # the update of the final value may only arrive after the status
         # update: ask for it, so read() and the buffer have the result
         await self._secclient.get_parameter(self._module, "value", trycache=False)
@@ -543,11 +562,12 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
         with 'get_data_since' (one large 'get_data' reply could block the SEC
         node for long)."""
         reader = _ChunkReader(self._fetch_since, self._chunks.beyond, self._logger)
-        chunks = await reader.read_new()
+        chunks: list[_Chunk] = []
+        await reader.read_new(chunks)
         # if another acquisition started meanwhile, only its samples
-        arrays = [c.data for c in chunks if c.acquisition == reader.acquisition]
-        if arrays:
-            value = np.concatenate(arrays)
+        chunks = [c for c in chunks if c.acquisition == reader.acquisition]
+        if chunks:
+            value = np.concatenate([c.data for c in chunks])
         else:
             matrix = self._get_data_since_type().result.members["data"]
             value = np.empty((0, *sample_shape(matrix)), np.dtype(matrix.elementtype))
@@ -573,7 +593,11 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
             "SECOP_datainfo": str(matrix.export_datatype()),
         }
         value = self._secclient.modules[self._module]["parameters"].get("value", {})
-        if unit := value.get("datainfo", {}).get("unit"):
+        datainfo = value.get("datainfo", {})
+        # the unit of an array 'value' is that of its members
+        while datainfo.get("type") == "array":
+            datainfo = datainfo.get("members", {})
+        if unit := datainfo.get("unit"):
             describe_dict["units"] = unit
         return describedict_to_datakey(describe_dict)
 
@@ -621,7 +645,7 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
         """The data collected since the last call, or None if there is none."""
         if self._incremental:
             if self._reading:
-                self._pending.extend(await self._chunks.read_new())
+                await self._chunks.read_new(self._pending)
             return self._take_samples()
 
         if (get_data := self._get_data) is not None:

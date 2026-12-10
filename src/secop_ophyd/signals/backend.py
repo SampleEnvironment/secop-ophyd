@@ -510,7 +510,9 @@ class SECoPBackend(SignalBackend[SignalDatatypeT]):
             return describedict_to_datakey(self.describe_dict)
 
         if self.attribute_type == AttributeType.MEMBER:
-            if isinstance(self.SECoPdtype_obj, ArrayOf):
+            if self.SECoP_type_info._is_array or isinstance(
+                self.SECoPdtype_obj, ArrayOf
+            ):
                 entry = await self._secclient.get_parameter(
                     self._module_name, self._parent_param, trycache=True
                 )

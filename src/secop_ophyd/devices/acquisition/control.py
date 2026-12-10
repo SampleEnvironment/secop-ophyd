@@ -207,17 +207,26 @@ class _AcquisitionControl(
         next 'go'. Raise if the module is in ERROR or DISABLED."""
         await self._wait_while_busy("Acquisition")
         incremental = [channel for channel in channels if channel._incremental]
+        checked_unstarted = False
         while incremental:
             ended = await asyncio.gather(
                 *(channel._acquisition_ended() for channel in incremental)
             )
             if all(e is not False for e in ended):
-                for channel, e in zip(incremental, ended, strict=True):
-                    if e is None:
+                unstarted = [
+                    channel
+                    for channel, e in zip(incremental, ended, strict=True)
+                    if e is None
+                ]
+                if not unstarted or checked_unstarted:
+                    for channel in unstarted:
                         self._logger.warning(
                             f"{channel.name}: 'go' started no acquisition"
                         )
-                return
+                    return
+                # the node may start the acquisition shortly after its reply
+                # to 'go': check once more
+                checked_unstarted = True
             # held: poll, and wait while it runs again
             await asyncio.sleep(HOLD_POLL_INTERVAL)
             await self._wait_while_busy("Acquisition")
@@ -228,15 +237,35 @@ class _AcquisitionControl(
         channels = self._acquisition_channels()
         try:
             await self._wait_until_acquired(channels)
-        finally:
+        except asyncio.CancelledError:
+            # aborted: no more requests to the SEC node
             self._acquiring = False
-            for result in await asyncio.gather(
-                *(channel._cycle_ended() for channel in channels),
-                return_exceptions=True,
-            ):
-                if isinstance(result, BaseException):
-                    raise result
+            for channel in channels:
+                channel._stop_buffering()
+            raise
+        except BaseException:
+            # the cycle failed: fetch what it recorded, but raise its error
+            self._acquiring = False
+            await self._end_channels(channels, raise_errors=False)
+            raise
+        self._acquiring = False
+        await self._end_channels(channels, raise_errors=True)
         self._logger.info(f"Acquisition cycle of {self.name} done")
+
+    async def _end_channels(
+        self, channels: list[SECoPAcquisitionChannelDevice], raise_errors: bool
+    ) -> None:
+        """Tell the channels that the cycle has ended; raise the first error,
+        or else log the errors."""
+        for result in await asyncio.gather(
+            *(channel._cycle_ended() for channel in channels),
+            return_exceptions=True,
+        ):
+            if not isinstance(result, BaseException):
+                continue
+            if raise_errors or isinstance(result, asyncio.CancelledError):
+                raise result
+            self._logger.error(f"Ending the cycle of {self.name} failed: {result}")
 
     async def _abort_cycle(self) -> None:
         """Stop a cycle that trigger()/kickoff() started and is still

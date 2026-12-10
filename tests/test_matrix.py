@@ -43,6 +43,18 @@ def test_matrix_value_round_trip():
     assert imported.dtype == np.dtype("<f8")
 
 
+def test_matrix_wire_value():
+    # three samples of two numbers each; the fastest-varying dimension is
+    # listed first, so the blob holds the samples one after the other
+    matrix = MatrixType("<i2", ["dim0", "sample"], [2, 10])
+    blob = "AQACAAMABAAFAAYA"
+    wire = {"len": [2, 3], "blob": blob}
+
+    assert b64decode(blob) == bytes([1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0])
+    np.testing.assert_array_equal(matrix.import_value(wire), [[1, 2], [3, 4], [5, 6]])
+    assert matrix.export_value([[1, 2], [3, 4], [5, 6]]) == wire
+
+
 def test_matrix_big_endian():
     matrix = MatrixType(">i4", ["sample"], [4])
     exported = matrix.export_value([1, 2, 3])

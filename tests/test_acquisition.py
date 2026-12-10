@@ -641,6 +641,7 @@ async def test_buffered_channels(buffered: SECoPAcquisitionControllerDevice):
     assert t_key["dtype"] == "integer"
     assert t_key["dtype_numpy"] == "<i8"
     assert t_key["source"].endswith(":buffered_t:get_data_since")
+    assert t_key["units"] == "s"
     spectrum_key = description[spectrum.name][f"{spectrum.name}-get_data"]
     assert spectrum_key["shape"] == [2]
     assert spectrum_key["dtype"] == "array"
@@ -832,15 +833,28 @@ def _reply(acquisition, start, total, data, complete=False) -> dict:
     }
 
 
-def _reader(replies: list[dict], calls: list[int]) -> _ChunkReader:
+def _reader(
+    replies: list[dict | Exception], calls: list[int], delay: float = 0
+) -> _ChunkReader:
     """A chunk reader answering with ``replies``, in order, noting the start
-    index of each request in ``calls``."""
+    index of each request in ``calls``. A reply that is an exception is
+    raised."""
 
     async def fetch(start):
         calls.append(start)
-        return replies.pop(0), 1.0
+        reply = replies.pop(0)
+        await asyncio.sleep(delay)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply, 1.0
 
     return _ChunkReader(fetch, beyond=1000, logger=logging.getLogger("test"))
+
+
+async def _read(reader: _ChunkReader) -> list:
+    chunks: list = []
+    await reader.read_new(chunks)
+    return [c.data.tolist() for c in chunks]
 
 
 async def test_chunk_reader_skips_late_replies():
@@ -855,11 +869,31 @@ async def test_chunk_reader_skips_late_replies():
         calls,
     )
 
-    chunks = await reader.read_new()
-
-    assert [c.data.tolist() for c in chunks] == [[1, 2, 3], [4, 5, 6]]
+    assert await _read(reader) == [[1, 2, 3], [4, 5, 6]]
     assert calls == [0, 3, 3]
     assert reader.position == 6
+
+
+async def test_chunk_reader_skips_late_replies_of_older_acquisitions():
+    calls: list[int] = []
+    reader = _reader(
+        [
+            _reply(5.0, 0, 3, [1, 2, 3], complete=True),
+            # a new acquisition: from its first sample on
+            _reply(7.0, 2, 2, []),
+            _reply(7.0, 0, 2, [1, 2]),
+            # a late reply of the older acquisition, whose start matches
+            _reply(5.0, 2, 3, [3]),
+            _reply(7.0, 2, 3, [3]),
+        ],
+        calls,
+    )
+
+    assert await _read(reader) == [[1, 2, 3]]
+    assert await _read(reader) == [[1, 2]]
+    assert await _read(reader) == [[3]]
+    assert reader.acquisition == 7.0
+    assert calls == [0, 3, 0, 2, 2]
 
 
 async def test_chunk_reader_new_acquisition():
@@ -879,8 +913,75 @@ async def test_chunk_reader_new_acquisition():
     )
 
     await reader.expect_new()
-    assert await reader.read_new() == []
-    assert [c.data.tolist() for c in await reader.read_new()] == [[1, 2]]
-    chunks = await reader.read_new()
-    assert [(c.acquisition, c.data.tolist()) for c in chunks] == [(9.0, [1])]
+    assert await _read(reader) == []
+    assert await _read(reader) == [[1, 2]]
+    assert await _read(reader) == [[1]]
+    assert reader.acquisition == 9.0
     assert calls == [1000, 0, 0, 2, 0]
+
+
+async def test_chunk_reader_continues_a_held_acquisition():
+    calls: list[int] = []
+    reader = _reader(
+        [
+            _reply(5.0, 0, 2, [1, 2]),
+            # before 'go': the acquisition read is held, not ended
+            _reply(5.0, 2, 2, []),
+            _reply(5.0, 2, 3, [3], complete=True),
+        ],
+        calls,
+    )
+
+    assert await _read(reader) == [[1, 2]]
+    await reader.expect_new()
+    # 'go' continues it: from the sample read last on
+    assert await _read(reader) == [[3]]
+    assert calls == [0, 1000, 2]
+
+
+async def test_chunk_reader_keeps_chunks_of_a_failed_read():
+    calls: list[int] = []
+    reader = _reader(
+        [
+            _reply(5.0, 0, 9, [1, 2, 3]),
+            TimeoutError("no reply"),
+            _reply(5.0, 3, 9, [4, 5, 6]),
+            _reply(5.0, 6, 9, [7, 8, 9]),
+        ],
+        calls,
+    )
+    chunks: list = []
+
+    with pytest.raises(TimeoutError):
+        await reader.read_new(chunks)
+    await reader.read_new(chunks)
+
+    assert [c.data.tolist() for c in chunks] == [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+
+
+async def test_chunk_reader_reads_one_at_a_time():
+    # a collect and the end of complete() read at the same time: each sample
+    # is read once
+    calls: list[int] = []
+    reader = _reader(
+        [
+            _reply(5.0, 0, 6, [1, 2, 3]),
+            _reply(5.0, 3, 6, [4, 5, 6]),
+            _reply(5.0, 6, 6, [], complete=True),
+        ],
+        calls,
+        delay=0.01,
+    )
+    chunks: list = []
+
+    await asyncio.gather(reader.read_new(chunks), reader.read_new(chunks))
+
+    assert [c.data.tolist() for c in chunks] == [[1, 2, 3], [4, 5, 6]]
+    assert calls == [0, 3, 6]
+
+
+async def test_chunk_reader_empty_reply():
+    reader = _reader([_reply(5.0, 0, 6, [])], [])
+
+    with pytest.raises(RuntimeError, match="no samples"):
+        await _read(reader)

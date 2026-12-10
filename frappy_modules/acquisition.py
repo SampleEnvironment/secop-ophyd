@@ -128,6 +128,10 @@ class _CountingSim(Module):
         with self._lock:
             if self._counting:
                 return
+            # a held acquisition ends: the next go starts a new one
+            for module in self._counted():
+                if _buffered(module):
+                    module._end_acquisition()
             self._fresh = True
             self.status = self.Status.PREPARED, "prepared"
 
@@ -343,6 +347,8 @@ class SpectrumChannel(_SpectrumMixin, FastChannel):
 
 class BufferedChannel(_BufferedMixin, FastChannel):
     """FastChannel keeping every count as a sample: a time series."""
+
+    value = Parameter("time of the current/last cycle", FloatRange(unit="s"), default=0)
 
     interface_classes = [
         "_BufferedAcquisitionChannel",
