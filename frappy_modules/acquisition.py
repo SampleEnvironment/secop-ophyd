@@ -3,11 +3,16 @@
 An acquisition here counts: while acquiring, the ``value`` of every channel
 goes up by one every ``tick`` seconds and every step is sent as an update, so
 tests see the intermediate values of a cycle.
+
+Buffered channels also keep every count as a sample and serve the samples in
+chunks with ``get_data_since``, like the ``_BufferedAcquisitionChannel`` of
+nodebook's SEC nodes.
 """
 
 import threading
 import time
 
+import numpy as np
 from frappy.core import (
     BUSY,
     ERROR,
@@ -21,6 +26,7 @@ from frappy.core import (
     IntRange,
     Parameter,
     StatusType,
+    StructOf,
 )
 from frappy.lib import mkthread
 from frappy.modules import (
@@ -29,6 +35,21 @@ from frappy.modules import (
     AcquisitionController,
     Module,
 )
+
+from secop_ophyd.datatypes.matrix import MatrixType
+
+# samples one acquisition of a buffered channel can hold at most
+MAX_POINTS = 1000
+# samples per get_data_since reply: small, so that fetching takes chunks
+MAX_CHUNK = 3
+
+
+class BufferFullError(RuntimeError):
+    """A buffered channel holds as many samples as it can."""
+
+
+def _buffered(module) -> bool:
+    return isinstance(module, _BufferedMixin)
 
 
 class _CountingSim(Module):
@@ -82,6 +103,10 @@ class _CountingSim(Module):
     def _end(self, code, text) -> None:
         self._counting = False
         self._fresh = True
+        # the samples are final before the status leaves BUSY
+        for module in self._counted():
+            if _buffered(module):
+                module._end_acquisition()
         self.status = code, text
         self._set_channels_status(code, text)
 
@@ -92,6 +117,8 @@ class _CountingSim(Module):
             if self._fresh:
                 for module in self._counted():
                     module.value = 0
+                    if _buffered(module):
+                        module._begin_acquisition()
                 self._fresh = False
             self._counting = True
             self.status = self.Status.BUSY, "acquiring"
@@ -101,6 +128,10 @@ class _CountingSim(Module):
         with self._lock:
             if self._counting:
                 return
+            # a held acquisition ends: the next go starts a new one
+            for module in self._counted():
+                if _buffered(module):
+                    module._end_acquisition()
             self._fresh = True
             self.status = self.Status.PREPARED, "prepared"
 
@@ -126,8 +157,14 @@ class _CountingSim(Module):
                     self._end(self.Status.ERROR, "acquisition failed")
                     continue
                 modules = self._counted()
-                for module in modules:
-                    module.value = module.value + 1
+                try:
+                    for module in modules:
+                        module.value = module.value + 1
+                        if _buffered(module):
+                            module._record()
+                except BufferFullError as e:
+                    self._end(self.Status.ERROR, f"BufferFullError: {e}")
+                    continue
                 goals = [
                     module.value >= module.goal
                     for module in modules
@@ -176,6 +213,116 @@ class SpectrumAcquisition(_SpectrumMixin, FastAcquisition):
     """FastAcquisition whose full data comes from ``get_data``."""
 
 
+def _matrix(sample: tuple[int, ...], elementtype: str, samples: int) -> MatrixType:
+    """The matrix of up to ``samples`` samples of the shape ``sample``: the
+    dimensions are listed fastest-varying first, the samples last."""
+    names = [f"dim{i}" for i in reversed(range(len(sample)))]
+    return MatrixType(elementtype, [*names, "sample"], [*reversed(sample), samples])
+
+
+def _data_commands(sample: tuple[int, ...], elementtype: str) -> dict:
+    """get_data and get_data_since for samples of the shape ``sample``."""
+    since = StructOf(
+        acquisition=FloatRange(0, unit="s"),
+        start=IntRange(0, MAX_POINTS),
+        total=IntRange(0, MAX_POINTS),
+        complete=BoolType(),
+        data=_matrix(sample, elementtype, MAX_CHUNK),
+    )
+
+    def get_data(self):
+        """all samples of the current or latest acquisition"""
+        with self._buffer_lock:
+            return self._samples[: self._n].copy()
+
+    def get_data_since(self, start):
+        """the samples from index start on, at most MAX_CHUNK of them"""
+        with self._buffer_lock:
+            begin = min(start, self._n)
+            stop = min(begin + MAX_CHUNK, self._n)
+            return {
+                "acquisition": self._acquisition,
+                "start": begin,
+                "total": self._n,
+                "complete": self._complete,
+                "data": self._samples[begin:stop].copy(),
+            }
+
+    return {
+        "get_data": Command(result=_matrix(sample, elementtype, MAX_POINTS))(get_data),
+        "get_data_since": Command(IntRange(0, MAX_POINTS), result=since)(
+            get_data_since
+        ),
+    }
+
+
+class _BufferedMixin(Module):
+    """Keeps a sample of every count of an acquisition, and serves the
+    samples in chunks with ``get_data_since``.
+
+    The acquisition id is the start time of the acquisition, and grows with
+    every new one. ``complete`` turns true when the acquisition ends; a hold
+    does not end it.
+    """
+
+    # shape and element type of one sample, set by the subclasses
+    sample: tuple[int, ...] = ()
+    elementtype = "<i8"
+
+    n_points = Parameter(
+        "samples of the current or latest acquisition", IntRange(0), default=0
+    )
+    max_points = Parameter(
+        "samples one acquisition can hold",
+        IntRange(1, MAX_POINTS),
+        default=MAX_POINTS,
+        readonly=False,
+    )
+    value: int
+
+    def __init_subclass__(cls, **kwds):
+        if "sample" in cls.__dict__ or "elementtype" in cls.__dict__:
+            for name, command in _data_commands(cls.sample, cls.elementtype).items():
+                setattr(cls, name, command)
+                command.__set_name__(cls, name)
+        super().__init_subclass__(**kwds)
+
+    def initModule(self):
+        super().initModule()
+        self._buffer_lock = threading.Lock()
+        self._acquisition = 0.0
+        self._complete = True
+        self._samples = np.empty((0, *self.sample), self.elementtype)
+        self._n = 0
+
+    def read_n_points(self):
+        return self._n
+
+    def _sample_of(self, count: int):
+        return count
+
+    def _begin_acquisition(self) -> None:
+        with self._buffer_lock:
+            # ids only grow, also if the clock repeats
+            self._acquisition = max(time.time(), self._acquisition + 1e-3)
+            self._complete = False
+            self._samples = np.empty((MAX_POINTS, *self.sample), self.elementtype)
+            self._n = 0
+        self.n_points = 0
+
+    def _record(self) -> None:
+        with self._buffer_lock:
+            if self._n >= self.max_points:
+                raise BufferFullError(f"buffer full after {self._n} samples")
+            self._samples[self._n] = self._sample_of(self.value)
+            self._n += 1
+        self.n_points = self._n
+
+    def _end_acquisition(self) -> None:
+        with self._buffer_lock:
+            self._complete = True
+
+
 class FastChannel(AcquisitionChannel):
     """Channel of a `FastController`: counts while the controller acquires."""
 
@@ -196,6 +343,43 @@ class FastChannel(AcquisitionChannel):
 
 class SpectrumChannel(_SpectrumMixin, FastChannel):
     """FastChannel whose full data comes from ``get_data``."""
+
+
+class BufferedChannel(_BufferedMixin, FastChannel):
+    """FastChannel keeping every count as a sample: a time series."""
+
+    value = Parameter("time of the current/last cycle", FloatRange(unit="s"), default=0)
+
+    interface_classes = [
+        "_BufferedAcquisitionChannel",
+        "AcquisitionChannel",
+        "Readable",
+    ]
+    sample = ()
+    elementtype = "<i8"
+
+
+class BufferedSpectrumChannel(_BufferedMixin, FastChannel):
+    """FastChannel keeping a sample of two numbers per count: the count, and
+    ten times it."""
+
+    interface_classes = [
+        "_BufferedAcquisitionChannel",
+        "AcquisitionChannel",
+        "Readable",
+    ]
+    sample = (2,)
+    elementtype = "<f8"
+
+    def _sample_of(self, count: int):
+        return [count, 10 * count]
+
+
+class BufferedAcquisition(_BufferedMixin, FastAcquisition):
+    """FastAcquisition keeping every count as a sample."""
+
+    sample = ()
+    elementtype = "<i8"
 
 
 class FastController(_CountingSim, AcquisitionController):
