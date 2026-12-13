@@ -237,6 +237,22 @@ For a movable device like a temperature controller, you can set the target it sh
 
    For ``Writable`` and ``Drivable`` modules, prefer module-level ``set()`` to ensure operations complete before proceeding. A ``Writable`` (:class:`~secop_ophyd.devices.writable.SECoPWritableDevice`) is set the same way as a ``Drivable``, but has no ``stop()``. For other parameters, use signal-level ``set()``.
 
+Arrays of Variable Length
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A SECoP array whose ``minlen`` and ``maxlen`` differ can have another length
+at every reading. For an array of numbers or booleans whose innermost
+dimension is the variable one, the data key declares that dimension as
+``None`` (for example ``[None]``, or ``[3, None]`` for three rows of variable
+length), and the value is a numpy array (nested lists if the rows of one value
+differ in length). ``TiledWriter`` stores such a key as a ragged array, which
+needs ``bluesky-tiled-plugins[ragged]``.
+
+Other arrays of variable length keep the shape of their latest value in the
+data key, and their value is a nested list: arrays of strings or enums, and
+nested arrays with a variable outer dimension. A ragged array can not hold
+these.
+
 Devices with a Struct or Tuple Target
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

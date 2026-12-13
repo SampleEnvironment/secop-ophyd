@@ -5,8 +5,9 @@ against the SEC node description."""
 import json
 from typing import Annotated as A
 
+import numpy as np
 import pytest
-from frappy.datatypes import ArrayOf, FloatRange, StringType
+from frappy.datatypes import ArrayOf, FloatRange, IntRange, StringType
 from ophyd_async.core import SignalR, SignalRW, StrictEnum, SubsetEnum
 
 from secop_ophyd.datatypes import (
@@ -161,7 +162,61 @@ def test_empty_variable_length_array():
     # frappy delivers arrays as tuples
     dtype = SECoPdtype(ArrayOf(FloatRange(), minlen=0, maxlen=5))
     dtype.update_dtype(())
-    assert dtype.get_datakey()["shape"] == [0]
+    # the length is not fixed: not that of this value
+    assert dtype.get_datakey()["shape"] == [None]
+    value = dtype.secop2val(())
+    assert isinstance(value, np.ndarray)
+    assert value.shape == (0,) and value.dtype == np.float64
+
+    strings = SECoPdtype(ArrayOf(StringType(), minlen=0, maxlen=5))
+    strings.update_dtype(())
+    assert strings.get_datakey()["shape"] == [0]
+    assert strings.secop2val(()) == []
+
+
+@pytest.mark.parametrize(
+    "datatype, shape, value, expected",
+    [
+        pytest.param(
+            ArrayOf(IntRange(), 0, 5), [None], (1, 2), np.array([1, 2]), id="1d"
+        ),
+        pytest.param(
+            ArrayOf(ArrayOf(FloatRange(), 0, 5), 2, 2),
+            [2, None],
+            ((1.0, 2.0), (3.0, 4.0)),
+            np.array([[1.0, 2.0], [3.0, 4.0]]),
+            id="inner dimension",
+        ),
+        pytest.param(
+            ArrayOf(ArrayOf(FloatRange(), 0, 5), 2, 2),
+            [2, None],
+            ((1.0,), (3.0, 4.0)),
+            [[1.0], [3.0, 4.0]],
+            id="rows of different lengths",
+        ),
+        pytest.param(
+            ArrayOf(ArrayOf(FloatRange(), 2, 2), 0, 5),
+            [1, 2],
+            ((1.0, 2.0),),
+            [[1.0, 2.0]],
+            id="outer dimension",
+        ),
+        pytest.param(ArrayOf(IntRange(), 2, 2), [2], (1, 2), (1, 2), id="fixed length"),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:ragged arrays inside")
+def test_variable_length_array(datatype, shape, value, expected):
+    """None only for a variable innermost dimension, with a numpy value;
+    other variable arrays keep the shape of the value, as nested lists."""
+    dtype = SECoPdtype(datatype)
+    dtype.update_dtype(value)
+    assert dtype.get_datakey()["shape"] == shape
+    converted = dtype.secop2val(value)
+    assert type(converted) is type(expected)
+    if isinstance(expected, np.ndarray):
+        np.testing.assert_array_equal(converted, expected)
+    else:
+        assert converted == expected
 
 
 @pytest.mark.parametrize(

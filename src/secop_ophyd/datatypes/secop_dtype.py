@@ -168,6 +168,9 @@ class SECoPdtype:
 
         describe_dict["dtype"] = self.dtype
         describe_dict["shape"] = self.shape
+        if isinstance(self.dtype_tree, ArrayNP) and self.dtype_tree.stores_ragged:
+            # a length that is not fixed is not that of the latest value
+            describe_dict["shape"] = self.dtype_tree.described_shape()
         describe_dict["SECOP_datainfo"] = self.secop_dtype_str
 
         return describe_dict
@@ -209,8 +212,24 @@ class SECoPdtype:
             else:
                 raise Exception("enum type is not correctly identified in dtype tree")
 
+        elif isinstance(self.dtype_tree, ArrayNP) and self.dtype_tree.variable:
+            return self._secop2array(reading_val)
+
         else:
             return reading_val
+
+    def _secop2array(self, value) -> Any:
+        """An array of variable length, which frappy delivers as nested
+        tuples: a document consumer takes those for records, or can not pad
+        them to a common length."""
+        assert isinstance(self.dtype_tree, ArrayNP)
+        if not self.dtype_tree.stores_ragged:
+            return _as_lists(value)
+        try:
+            return np.asarray(value, dtype=self.dtype_tree.get_root_np_str())
+        except ValueError:
+            # rows of different lengths do not fit into a numpy array
+            return _as_lists(value)
 
     def val2secop(self, input_val) -> Any:
         # TODO check input_Val for conformity with datatype
@@ -249,6 +268,12 @@ class SECoPdtype:
 
         elif isinstance(self.dtype_tree, MatrixNP) and input_val is not None:
             self.shape = list(np.shape(input_val))
+
+
+def _as_lists(value: Any) -> Any:
+    if isinstance(value, (tuple, list)):
+        return [_as_lists(member) for member in value]
+    return value
 
 
 class SECoPReading:

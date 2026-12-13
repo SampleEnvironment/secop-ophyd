@@ -74,6 +74,13 @@ Mod(
 
 
 Mod(
+    "variable_arrays",
+    "frappy_modules.ophyd_secop_test_modules.OPHYD_test_variable_arrays",
+    "simulated hardware for testing arrays whose length is not fixed",
+)
+
+
+Mod(
     "ophy_struct",
     "frappy_modules.ophyd_secop_test_modules.OPYD_test_struct",
     "simulated hardware for testing ophyd struct behavior" "also tuples",

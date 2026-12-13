@@ -31,10 +31,12 @@ def test_primitive_arrays(
 @pytest.mark.parametrize(
     "sig,shape_expected,dtype_numpy_expected",
     [
-        pytest.param("arr_int", [6], "<i8", id="integer array"),
-        pytest.param("arr_float", [2], "<f8", id="float array"),
+        # a length that is not fixed (minlen != maxlen) is declared as None
+        pytest.param("arr_int", [None], "<i8", id="integer array"),
+        pytest.param("arr_float", [None], "<f8", id="float array"),
+        # not with a variable outer dimension, and not for strings
         pytest.param("arr_arr_float", [2, 2], "<f8", id="2d float array"),
-        pytest.param("arr_bool", [3], "<b1", id="boolean array"),
+        pytest.param("arr_bool", [None], "<b1", id="boolean array"),
         pytest.param("arr_String", [3], "<U20", id="string array"),
         pytest.param("arr_String_nomax", [3], "<U100", id="string array no maxlen"),
     ],

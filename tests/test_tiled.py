@@ -135,6 +135,69 @@ def test_tiled_drivable_with_config(cryo_node: SECoPNodeDevice, run_to_tiled):
         assert desc["dtype"] in ("number", "integer", "string", "boolean", "array")
 
 
+# --- arrays of variable length ---------------------------------------------
+
+# numbers and booleans whose innermost dimension is variable: ragged in tiled
+RAGGED_ARRAYS = {
+    "arr_int": [None],
+    "arr_float": [None],
+    "arr_bool": [None],
+    "arr_columns": [3, None],
+    "arr_uneven": [3, None],
+}
+
+
+@pytest.mark.parametrize("lengths", [(2, 5, 3), (2, 0, 20), (0, 0, 0)])
+def test_tiled_arrays_of_variable_length(
+    nested_node: SECoPNodeDevice, run_to_tiled, lengths
+):
+    """Arrays with minlen != maxlen, of another length at every event (also
+    empty, also more than TiledWriter's MAX_ARRAY_SIZE): those of numbers are
+    declared with a None dimension and stored as ragged arrays, the others
+    are stored too."""
+    nested_node.set_name("nest")
+    arrays = nested_node.variable_arrays
+    others = [arrays.arr_string, arrays.arr_rows]
+    signals = [getattr(arrays, name) for name in RAGGED_ARRAYS] + others
+
+    def plan():
+        yield from bps.open_run()
+        for length in lengths:
+            yield from bps.mv(arrays.length, length)
+            yield from bps.trigger_and_read(signals)
+        yield from bps.close_run()
+
+    run, emitted = run_to_tiled(plan())
+
+    assert run.metadata["stop"]["exit_status"] == "success"
+    primary = run["primary"]
+    for name, shape in RAGGED_ARRAYS.items():
+        key = getattr(arrays, name).name
+        assert primary.metadata["data_keys"][key]["shape"] == shape, key
+        assert primary[key].structure_family == "ragged", key
+        stored = primary[key].read()
+        assert len(stored) == len(lengths), key
+        for stored_val, emitted_val in zip(stored, emitted[key]):
+            expected = np.asarray(emitted_val, dtype=object).tolist()
+            assert stored_val.tolist() == expected, key
+        # the values do differ in length
+        sizes = {np.asarray(val, dtype=object).size for val in emitted[key]}
+        assert len(sizes) == len(set(lengths)) or name == "arr_uneven", key
+
+    # a ragged array can not hold these: they keep the shape of a value
+    for signal in others:
+        assert None not in primary.metadata["data_keys"][signal.name]["shape"]
+        assert len(primary[signal.name].read()) == len(lengths)
+    if any(lengths):
+        # strings are padded to the longest value of the run
+        strings = primary[arrays.arr_string.name].read()
+        for stored_val, emitted_val in zip(strings, emitted[arrays.arr_string.name]):
+            assert list(stored_val[: len(emitted_val)]) == emitted_val
+        rows = primary[arrays.arr_rows.name].read()
+        for stored_val, emitted_val in zip(rows, emitted[arrays.arr_rows.name]):
+            assert stored_val.tolist() == emitted_val
+
+
 # --- acquisitions, end to end ----------------------------------------------
 
 GOAL = 3

@@ -560,7 +560,10 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
         source = (
             f"{self._secclient.uri}:{self._secclient.nodename}:{self._module}:get_data"
         )
-        return describedict_to_datakey({**res_type.get_datakey(), "source": source})
+        # the shape of this result, also where the datatype leaves it open
+        return describedict_to_datakey(
+            {**res_type.get_datakey(), "shape": res_type.shape, "source": source}
+        )
 
     # --- get_data_since --------------------------------------------------
 
