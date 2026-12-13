@@ -886,7 +886,11 @@ async def test_buffered_trigger_and_read(
     key = f"{counter.name}-get_data"
     # all samples, fetched in chunks
     np.testing.assert_array_equal(reading[key]["value"], np.arange(1, 9))
-    assert description[key]["shape"] == [8]
+    # the number of samples is not fixed: it differs between acquisitions
+    assert description[key]["shape"] == [None]
+    # described by the matrix of a whole acquisition, not that of one chunk
+    datainfo = dict(description[key])["SECOP_datainfo"]
+    assert "'maxlen': [1000]" in str(datainfo)
     assert description[key]["dtype"] == "array"
     assert "get_data" not in commands
     assert commands.count("get_data_since") > 8 // 3

@@ -424,6 +424,9 @@ For such a channel:
 - In a step scan, ``read()`` returns all samples of the latest acquisition,
   fetched in chunks. Neither this nor ``describe()`` runs ``get_data``, whose
   single reply can block the SEC node for long after a large acquisition.
+  The number of samples differs from one acquisition to the next, so the
+  first dimension of the data key's shape is ``None``. ``TiledWriter`` stores
+  such a key as a ragged array, which needs ``bluesky-tiled-plugins[ragged]``.
 
 secop-ophyd remembers which acquisition it reads and how far, so any number of
 clients can fetch from the same channel. A new acquisition (one ``go`` that

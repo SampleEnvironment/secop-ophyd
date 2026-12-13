@@ -5,7 +5,7 @@ while its acquisition runs."""
 import asyncio
 import logging
 import time as ttime
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,7 +15,7 @@ from ophyd_async.core import Command, SignalR, SignalW
 from ophyd_async.core._utils import Callback
 
 from secop_ophyd.AsyncFrappyClient import AsyncSecopClient
-from secop_ophyd.datatypes.matrix import sample_shape
+from secop_ophyd.datatypes.matrix import is_matrix, sample_shape
 from secop_ophyd.datatypes.secop_dtype import SECoPdtype, describedict_to_datakey
 from secop_ophyd.devices.connector import SECoPDeviceConnector
 from secop_ophyd.devices.readable import SECoPReadableDevice
@@ -581,30 +581,38 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
         timestamp = chunks[-1].timestamp if chunks else ttime.time()
         return Reading(value=value, timestamp=timestamp)
 
-    def _samples_datakey(self, shape: list[int]) -> DataKey:
+    def _samples_datakey(self, shape: Sequence[int | None]) -> DataKey:
         """The data key of samples from 'get_data_since', of the given shape.
         Its numpy type and unit are those of the channel's samples."""
         assert self._secclient is not None
         matrix = self._get_data_since_type().result.members["data"]
         dtype = np.dtype(matrix.elementtype)
+        datainfo = matrix
+        if list(shape[:1]) == [None]:
+            # all samples of an acquisition: the matrix of 'get_data', if the
+            # module has it, rather than that of one chunk
+            commands = self._secclient.modules[self._module]["commands"]
+            get_data = commands.get("get_data", {}).get("datatype")
+            if is_matrix(whole := getattr(get_data, "result", None)):
+                datainfo = whole
         describe_dict: dict[str, Any] = {
             "dtype": (
                 "array" if shape else "integer" if dtype.kind in "iu" else "number"
             ),
             "dtype_numpy": dtype.str,
-            "shape": shape,
+            "shape": list(shape),
             "source": (
                 f"{self._secclient.uri}:{self._secclient.nodename}:{self._module}"
                 f":get_data_since"
             ),
-            "SECOP_datainfo": str(matrix.export_datatype()),
+            "SECOP_datainfo": str(datainfo.export_datatype()),
         }
         value = self._secclient.modules[self._module]["parameters"].get("value", {})
-        datainfo = value.get("datainfo", {})
+        value_info = value.get("datainfo", {})
         # the unit of an array 'value' is that of its members
-        while datainfo.get("type") == "array":
-            datainfo = datainfo.get("members", {})
-        if unit := datainfo.get("unit"):
+        while value_info.get("type") == "array":
+            value_info = value_info.get("members", {})
+        if unit := value_info.get("unit"):
             describe_dict["units"] = unit
         return describedict_to_datakey(describe_dict)
 
@@ -622,11 +630,10 @@ class SECoPAcquisitionChannelDevice(SECoPReadableDevice):
     async def describe(self) -> dict[str, DataKey]:
         description = await super().describe()
         if self._incremental:
-            # the samples recorded so far, without fetching them
-            _, total, _ = await self._chunks.probe()
+            # the number of samples differs from one acquisition to the next
             matrix = self._get_data_since_type().result.members["data"]
             description[self._get_data_key()] = self._samples_datakey(
-                [total, *sample_shape(matrix)]
+                [None, *sample_shape(matrix)]
             )
         elif (get_data := self._get_data) is not None:
             description[self._get_data_key()] = await self._get_data_datakey(get_data)
