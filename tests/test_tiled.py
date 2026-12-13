@@ -11,7 +11,6 @@ from collections import defaultdict
 
 import bluesky.plan_stubs as bps
 import numpy as np
-import pyarrow
 import pytest
 from bluesky.plans import count
 from bluesky_tiled_plugins import TiledWriter
@@ -244,7 +243,6 @@ def test_tiled_acquisition(
     RE,  # noqa: N803
     acquisition_node: SECoPNodeDevice,
     run_streams_to_tiled,
-    request,
     layout,
     source,
     mode,
@@ -253,19 +251,6 @@ def test_tiled_acquisition(
     its channels -- run step by step (trigger/read) or as a flyer
     (kickoff/complete/collect): its data lands in tiled and reads back the
     same."""
-    if (layout, source, mode) == ("split", "get_data_since", "step"):
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True,
-                raises=pyarrow.ArrowInvalid,
-                reason=(
-                    "TiledWriter stores an array of at most MAX_ARRAY_SIZE (16) "
-                    "elements in its SQL table, and pyarrow can not build that "
-                    "column from arrays of more than one dimension: here the "
-                    "[GOAL, 2] samples of 'spectrum'"
-                ),
-            )
-        )
     module, role = ACQUISITIONS[layout, source]
     det = getattr(acquisition_node, module)
     goal = AcquisitionGoal(goal=GOAL, enable=True)
