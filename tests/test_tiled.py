@@ -11,6 +11,7 @@ from collections import defaultdict
 
 import bluesky.plan_stubs as bps
 import numpy as np
+import pyarrow
 import pytest
 from bluesky.plans import count
 from bluesky_tiled_plugins import TiledWriter
@@ -150,7 +151,21 @@ ACQUISITIONS = {
     ("split", "value"): ("control", "t"),
     # a controller with a channel with a 'get_data' command
     ("split", "get_data"): ("spectrum_control", "spectrum"),
+    # one Acquisition module serving its samples with 'get_data_since'
+    ("unified", "get_data_since"): ("buffered_counter", None),
+    # a controller with two channels serving their samples with
+    # 'get_data_since': a time series, and a sample of two numbers per count
+    ("split", "get_data_since"): ("buffered_control", "t"),
 }
+
+
+def _buffered_samples(channel, count: int) -> np.ndarray:
+    """The samples a buffered channel of the test node records in a cycle of
+    ``count`` counts: the count, or [count, 10 * count] for 'spectrum'."""
+    counts = np.arange(1, count + 1)
+    if channel.name.endswith("-spectrum"):
+        return np.stack([counts, 10 * counts], axis=1)
+    return counts
 
 
 @pytest.fixture
@@ -229,6 +244,7 @@ def test_tiled_acquisition(
     RE,  # noqa: N803
     acquisition_node: SECoPNodeDevice,
     run_streams_to_tiled,
+    request,
     layout,
     source,
     mode,
@@ -237,6 +253,19 @@ def test_tiled_acquisition(
     its channels -- run step by step (trigger/read) or as a flyer
     (kickoff/complete/collect): its data lands in tiled and reads back the
     same."""
+    if (layout, source, mode) == ("split", "get_data_since", "step"):
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                raises=pyarrow.ArrowInvalid,
+                reason=(
+                    "TiledWriter stores an array of at most MAX_ARRAY_SIZE (16) "
+                    "elements in its SQL table, and pyarrow can not build that "
+                    "column from arrays of more than one dimension: here the "
+                    "[GOAL, 2] samples of 'spectrum'"
+                ),
+            )
+        )
     module, role = ACQUISITIONS[layout, source]
     det = getattr(acquisition_node, module)
     goal = AcquisitionGoal(goal=GOAL, enable=True)
@@ -273,6 +302,12 @@ def test_tiled_acquisition(
                 np.testing.assert_array_equal(
                     primary[get_data_key], [spectrum] * NUM_EVENTS
                 )
+            elif source == "get_data_since":
+                # all samples of the cycle, as one array per event
+                np.testing.assert_array_equal(
+                    primary[get_data_key],
+                    [_buffered_samples(channel, GOAL)] * NUM_EVENTS,
+                )
             else:
                 assert get_data_key not in primary
     else:
@@ -285,7 +320,94 @@ def test_tiled_acquisition(
                 # the result of 'get_data' at the end of the cycle
                 assert set(collected) == {get_data_key}
                 np.testing.assert_array_equal(collected[get_data_key], [spectrum])
+            elif source == "get_data_since":
+                # one event per sample
+                assert set(collected) == {get_data_key}
+                np.testing.assert_array_equal(
+                    collected[get_data_key], _buffered_samples(channel, GOAL)
+                )
             else:
                 # every update of 'value' during the cycle
                 assert set(collected) == {channel.value.name}
                 _assert_counts(collected[channel.value.name])
+
+
+def _keep_samples(channel, keep: int, monkeypatch) -> None:
+    """Let ``channel`` serve only the first ``keep`` samples of each
+    acquisition with 'get_data_since', while the others serve all of theirs:
+    a channel with fewer samples than the others of its controller, as the
+    waveform channels of nodebook's potentiostat."""
+    fetch = channel._fetch_since
+
+    async def fetch_kept(start):
+        reply, timestamp = await fetch(start)
+        total = min(int(reply["total"]), keep)
+        start = min(start, total)
+        data = np.asarray(reply["data"])[: total - start]
+        return {**reply, "start": start, "total": total, "data": data}, timestamp
+
+    monkeypatch.setattr(channel, "_fetch_since", fetch_kept)
+
+
+@pytest.mark.parametrize("keep", [0, 3])
+def test_tiled_buffered_channels_of_different_lengths(
+    RE,  # noqa: N803
+    acquisition_node: SECoPNodeDevice,
+    run_streams_to_tiled,
+    monkeypatch,
+    keep,
+):
+    """A controller whose channels record different numbers of samples, one
+    of them maybe none, collected in several pages while it runs: each
+    channel's stream lands in tiled with all of its samples."""
+    control = acquisition_node.buffered_control
+    t, spectrum = control.t, control.spectrum
+    _keep_samples(spectrum, keep, monkeypatch)
+    # slow enough for several pages while it runs, also on a loaded machine
+    # where each write to tiled takes long
+    counts, tick = 60, 0.05
+
+    def plan():
+        yield from bps.mv(control.limit, counts, control.tick, tick)
+        yield from bps.open_run()
+        yield from bps.stage(control)
+        yield from bps.prepare(control, None, wait=True)
+        yield from bps.kickoff(control, wait=True)
+        yield from bps.collect_while_completing([control], [control], flush_period=0.05)
+        yield from bps.unstage(control)
+        yield from bps.close_run()
+
+    # stream name of each event page
+    descriptors: dict[str, str] = {}
+    pages: list[str] = []
+
+    def note_pages(name, doc):
+        if name == "descriptor":
+            descriptors[doc["uid"]] = doc["name"]
+        elif name == "event_page":
+            pages.append(descriptors[doc["descriptor"]])
+
+    RE.subscribe(note_pages)
+    try:
+        run, emitted = run_streams_to_tiled(plan())
+    finally:
+        # the node's defaults, which the other tests expect
+        RE(bps.mv(control.limit, 5, control.tick, 0.01))
+
+    assert run.metadata["stop"]["exit_status"] == "success"
+    assert pages.count(t.name) > 1
+    stored = _read_back(run, emitted)
+
+    # every sample of 't', not cut to the fewer of 'spectrum'
+    np.testing.assert_array_equal(
+        stored[t.name][f"{t.name}-get_data"], _buffered_samples(t, counts)
+    )
+    if keep:
+        np.testing.assert_array_equal(
+            stored[spectrum.name][f"{spectrum.name}-get_data"],
+            _buffered_samples(spectrum, keep),
+        )
+    else:
+        # a stream without events: declared, but holding no data
+        assert spectrum.name not in emitted
+        assert list(run[spectrum.name]) == []
