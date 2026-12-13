@@ -403,6 +403,38 @@ class ArrayNP(DtypeNP):
                 "are not supported"
             )
 
+    def _levels(self) -> list[ArrayNP]:
+        """This array and the arrays nested in it, outermost first."""
+        levels = [self]
+        while isinstance(levels[-1].members, ArrayNP):
+            levels.append(levels[-1].members)
+        return levels
+
+    @property
+    def variable(self) -> bool:
+        """Whether the length of any dimension is not fixed."""
+        return any(level.ragged for level in self._levels())
+
+    @property
+    def stores_ragged(self) -> bool:
+        """Whether a data key can declare the variable length as None, so
+        that it is stored as a ragged array. Only for numbers and booleans:
+        a ragged array takes strings for lists of characters. And only if the
+        innermost dimension is the variable one: of values that are all
+        empty, a ragged array does not keep the dimensions after it."""
+        *outer, innermost = self._levels()
+        return (
+            isinstance(self.root_type, (IntNP, FloatNP, ScaledIntNP, BoolNP))
+            and innermost.ragged
+            and not any(level.ragged for level in outer)
+        )
+
+    def described_shape(self) -> list[int | None]:
+        """The shape as a data key declares it: None for a dimension whose
+        length is not fixed (``minlen != maxlen``), since it can differ from
+        one value to the next."""
+        return [None if level.ragged else level.maxlen for level in self._levels()]
+
     def get_root_np_str(self) -> str:
         dtype_list = self.root_type.make_numpy_dtype()
         return dtype_list[1]
@@ -433,8 +465,19 @@ class ArrayNP(DtypeNP):
                 member_np = self.members.make_concrete_numpy_dtype(value[0])
                 val_shape = [len(value)]
 
-            if isinstance(self.members, ArrayNP):
-                val_shape = val_shape + member_np[2]
+            if value is not None:
+                # of this value where the length is variable, else the fixed one
+                val_shape = []
+                level_value = value
+                for level in self._levels():
+                    if not level.ragged:
+                        val_shape.append(level.maxlen)
+                    elif level_value is None:
+                        # no member to take the further lengths from
+                        break
+                    else:
+                        val_shape.append(len(level_value))
+                    level_value = level_value[0] if level_value else None
 
             return (self.name, member_np[1], val_shape)
 

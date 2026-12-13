@@ -203,6 +203,56 @@ class OPHYD_test_primitive_arrays(Readable):
     )
 
 
+class OPHYD_test_variable_arrays(Readable):
+    """Arrays whose length is not fixed (minlen != maxlen): writing 'length'
+    gives each of them that many members."""
+
+    value = Parameter("value", datatype=FloatRange(), default=1.0, readonly=True)
+    length = Parameter(
+        "length of the variable dimensions", IntRange(0, 40), readonly=False, default=2
+    )
+    arr_int = Parameter("array of ints", ArrayOf(IntRange(), 0, 40), default=[])
+    arr_float = Parameter("array of floats", ArrayOf(FloatRange(), 0, 40), default=[])
+    arr_bool = Parameter("array of bools", ArrayOf(BoolType(), 0, 40), default=[])
+    arr_string = Parameter(
+        "array of strings", ArrayOf(StringType(maxchars=20), 0, 40), default=[]
+    )
+    arr_rows = Parameter(
+        "a variable number of rows of 2 floats",
+        ArrayOf(ArrayOf(FloatRange(), 2, 2), 0, 40),
+        default=[],
+    )
+    arr_columns = Parameter(
+        "3 rows of the same variable number of floats",
+        ArrayOf(ArrayOf(FloatRange(), 0, 40), 3, 3),
+        default=[[], [], []],
+    )
+    arr_uneven = Parameter(
+        "3 rows of different numbers of floats",
+        ArrayOf(ArrayOf(FloatRange(), 0, 42), 3, 3),
+        default=[[], [], []],
+    )
+
+    def initModule(self):
+        super().initModule()
+        self.write_length(self.length)
+
+    def write_length(self, length):
+        counts = range(length)
+        self.arr_int = [length + i for i in counts]
+        self.arr_float = [length + i + 0.5 for i in counts]
+        self.arr_bool = [(length + i) % 2 == 0 for i in counts]
+        self.arr_string = [f"s{length + i}" for i in counts]
+        self.arr_rows = [[float(length + i), 10.0 * i] for i in counts]
+        self.arr_columns = [
+            [float(length + row + i) for i in counts] for row in (0, 1, 2)
+        ]
+        self.arr_uneven = [
+            [float(length + row + i) for i in range(length + row)] for row in (0, 1, 2)
+        ]
+        return length
+
+
 class OPYD_test_struct(Drivable):
     Status = Enum(Drivable.Status)  #: status codes
 
