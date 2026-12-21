@@ -73,14 +73,14 @@ jobs:
           enable-cache: false
       - run: uv sync --locked
       - run: uv run --no-sync make -C docs/ html
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+      - if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ./docs/build/html
 
   deploy-pages:
     name: Deploy Docs
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     needs: [pre-commit, test, docs]
     runs-on: ubuntu-latest
     timeout-minutes: 10

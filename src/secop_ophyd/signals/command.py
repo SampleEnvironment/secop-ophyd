@@ -140,15 +140,15 @@ class SECoPCommandBackend(CommandBackend[Any, Any]):
         """Bind this backend to a concrete SECoP command.
 
         :param cmd_datatype: SECoP command datatype, holding the argument and
-        result datatypes (either of which may be None)
+            result datatypes (either of which may be None)
         :type cmd_datatype: CommandType
         :param path: Path to the command in the secclient module dict
         :type path: Path
         :param secclient: SECoP client providing communication to the SEC Node
         :type secclient: AsyncSecopClient
         :param wait_for_idle_fn: Owning module's `wait_for_idle` coroutine
-        (bound method), if it has one (i.e. it has a status signal); used to
-        support the `wait_for_idle` kwarg on `execute()`.
+            (bound method), if it has one (i.e. it has a status signal); used to
+            support the `wait_for_idle` kwarg on `execute()`.
         :type wait_for_idle_fn: Callable[[], Awaitable[None]] | None
         """
         self._secclient: AsyncSecopClient = secclient

@@ -24,7 +24,7 @@ version = secop_ophyd.__version__
 
 language = "en"
 
-source_suffix = ".rst"
+source_suffix = {".rst": "restructuredtext"}
 master_doc = "index"
 
 
@@ -75,6 +75,9 @@ autodoc2_skip_module_regexes = [r"secop_ophyd\.(SECoPDevices|SECoPSignal|GenNode
 
 # MyST parser extensions
 myst_enable_extensions = ["colon_fence", "fieldlist"]
+
+# All cards use card-header/card-footer directives instead of ^^^/+++
+sd_card_legacy_separators = False
 
 # Intersphinx configuration for linking to external documentation
 intersphinx_mapping = {
@@ -133,8 +136,8 @@ html_favicon = "../images/favicon.ico"
 html_context = {
     "github_user": "SampleEnvironment",
     "github_repo": "secop-ophyd",
-    "github_version": "main",
-    "doc_path": "docs",
+    "github_version": "master",
+    "doc_path": "docs/source",
 }
 
 # If true, "Created using Sphinx" is shown in the HTML footer.
@@ -143,5 +146,25 @@ html_show_sphinx = False
 # If true, "(C) Copyright ..." is shown in the HTML footer.
 html_show_copyright = False
 
-# Custom CSS
+# Static files and custom CSS
+html_static_path = ["_static"]
 html_css_files = ["custom.css"]
+
+
+def _resolve_builtin_type_xref(app, doctree):
+    """Point bare ``type`` annotation xrefs at the ``python`` intersphinx
+    inventory so they link to Python's ``type`` instead of colliding with
+    ``*.type`` dataclass attributes."""
+    from sphinx import addnodes
+
+    for node in doctree.findall(addnodes.pending_xref):
+        if (
+            node.get("refdomain") == "py"
+            and node.get("reftarget") == "type"
+            and node.get("reftype") in ("class", "obj")
+        ):
+            node["reftarget"] = "python:type"
+
+
+def setup(app):
+    app.connect("doctree-read", _resolve_builtin_type_xref)

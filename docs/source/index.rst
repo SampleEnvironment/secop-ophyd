@@ -11,58 +11,58 @@ How the documentation is structured
     .. grid-item-card::
         :text-align: left
 
-        **📖 Getting Started**
-        ^^^
+        .. card-header::
+            **📖 Getting Started**
 
         .. toctree::
            :maxdepth: 2
 
            getting_started
 
-        +++
-        New users start here. Installation and basic setup.
+        .. card-footer::
+            New users start here. Installation and basic setup.
 
     .. grid-item-card::
         :text-align: left
 
-        **🎓 Tutorial**
-        ^^^
+        .. card-header::
+            **🎓 Tutorial**
 
         .. toctree::
            :maxdepth: 2
 
            tutorial
 
-        +++
-        Step-by-step guides for typical usage patterns.
+        .. card-footer::
+            Step-by-step guides for typical usage patterns.
 
     .. grid-item-card::
         :text-align: left
 
-        **📚 User Guide**
-        ^^^
+        .. card-header::
+            **📚 User Guide**
 
         .. toctree::
            :maxdepth: 2
 
            user_guide
 
-        +++
-        Detailed explanations of features and concepts.
+        .. card-footer::
+            Detailed explanations of features and concepts.
 
     .. grid-item-card::
         :text-align: left
 
-        **🔧 Reference**
-        ^^^
+        .. card-header::
+            **🔧 Reference**
 
         .. toctree::
            :maxdepth: 2
 
            reference
 
-        +++
-        Technical API documentation and specifications.
+        .. card-footer::
+            Technical API documentation and specifications.
 
 
 Indices and Tables

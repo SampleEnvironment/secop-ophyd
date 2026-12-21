@@ -65,11 +65,10 @@ class GenNodeCode:
     def __init__(self, path: str | None = None, log=None):
         """Initialize the code generator.
 
-        Args:
-            path: Optional path to the output folder. Defaults to
-                ``secop_ophyd_devs`` relative to the current working
-                directory when not given.
-            log: Optional logger instance
+        :param path: Optional path to the output folder. Defaults to
+            ``secop_ophyd_devs`` relative to the current working directory
+            when not given.
+        :param log: Optional logger instance.
         """
         self.log: Logger | None = log
         self.module_folder_path: Path = Path(path or self.default_output_dir)
@@ -125,10 +124,9 @@ class GenNodeCode:
     def add_import(self, module: str, class_str: str | None = None):
         """Add an import to the import dictionary.
 
-        Args:
-            module: Python module to import from
-            class_str: Class/symbol to import. If None or empty, imports the module
-            directly.
+        :param module: Python module to import from.
+        :param class_str: Class/symbol to import. If ``None`` or empty, imports
+            the module directly.
         """
         if class_str is None or class_str == "":
             # For module-only imports (import module), use None as value
@@ -229,10 +227,9 @@ class GenNodeCode:
         Args:
             node_cls: Name of the node class
             bases: Base classes
-            attrs: List of attribute tuples. Supported formats:
-                   - (name, type)
-                   - (name, type, type_param)
-                   - (name, type, type_param, description, category)
+            properties: List of node property attributes
+            modules: List of module attributes
+            description: Optional node description
         """
         node_class = NodeClass(
             name=node_cls,

@@ -22,35 +22,13 @@ def setup_logging(
     level: int = DEFAULT_LOG_LEVEL,
     log_dir: Optional[str] = None,
 ) -> logging.Logger:
-    """
-    Set up and configure a logger with timed rotating file handler.
+    """Set up and configure a logger with a timed rotating file handler.
 
-    Parameters:
-    ----------
-    name : str
-        Name of the logger
-    level : int
-        Logging level (default: INFO)
-    log_format : str
-        Format string for log messages
-    log_dir : Optional[str]
-        Directory to store log files (default: .secop-ophyd in current directory)
-    log_file : Optional[str]
-        Log file name (default: secop-ophyd.log)
-    when : str
-        Type of interval - can be 'S' (seconds), 'M' (minutes), 'H' (hours),
-        'D' (days), 'W0'-'W6' (weekday, 0=Monday), 'midnight'
-    interval : int
-        How many units between rotations (default: 1 hour)
-    backup_count : int
-        Number of backup files to keep (default: 48 - for 48 hours of logs)
-    console : bool
-        Whether to also log to console (default: False)
-
-    Returns:
-    -------
-    logging.Logger
-        Configured logger instance
+    :param name: Name of the logger.
+    :param level: Logging level (default: ``logging.INFO``).
+    :param log_dir: Directory to store log files (default: ``.secop-ophyd`` in the
+        current working directory).
+    :returns: Configured logger instance.
     """
 
     log_format: str = DEFAULT_LOG_FORMAT
@@ -127,19 +105,12 @@ def setup_logging(
 
 
 def get_logger(name: str) -> logging.Logger:
-    """
-    Get a logger by name. If the logger doesn't have handlers, it will be created
-    with default settings.
+    """Get a logger by name.
 
-    Parameters:
-    ----------
-    name : str
-        Name of the logger
+    If the logger doesn't have handlers, it will be created with default settings.
 
-    Returns:
-    -------
-    logging.Logger
-        Logger instance
+    :param name: Name of the logger.
+    :returns: Logger instance.
     """
     logger = logging.getLogger(name)
 
