@@ -88,9 +88,7 @@ intersphinx_mapping = {
 }
 
 # Set copy-button to ignore python and bash prompts
-copybutton_prompt_text = (
-    r">>> |\\.\\.\\. |\\$ |In \\[\\d*\\]: | {2,5}\\.\\.\\.: | {5,8}: "
-)
+copybutton_prompt_text = r">>> |\.\.\. |\$ |In \[\d*\]: | {2,5}\.\.\.: | {5,8}: "
 copybutton_prompt_is_regexp = True
 
 

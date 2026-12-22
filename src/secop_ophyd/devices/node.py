@@ -25,6 +25,14 @@ from secop_ophyd.propertykeys import INTERFACE_CLASSES
 
 
 class SECoPNodeDevice(SECoPDevice):
+    """Device for a whole SEC node, and the entry point of SECoP-Ophyd. On connect,
+    it reads the node's description and creates a child device for every module.
+
+    :param sec_node_uri: address of the SEC node, ``host:port``
+    :param name: name of the device (default: the ``equipment_id`` of the node)
+    :param loglevel: logging level
+    :param logdir: directory of the log file (default: ``.secop-ophyd``)
+    """
 
     hinted_signals: list[str] = []
 

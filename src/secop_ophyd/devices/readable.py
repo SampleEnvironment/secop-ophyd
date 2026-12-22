@@ -174,11 +174,15 @@ class SECoPReadableDevice(SECoPDevice, Triggerable, Subscribable):
     ):
         """Initializes the SECoPReadableDevice
 
-        :param secclient: SECoP client providing communication to the SEC Node
-        :type secclient: AsyncSecopClient
-        :param module_name: Name of the SEC Node module that is represented by
-            this device
-        :type module_name: str
+        Modules of a node are created by its `SECoPNodeDevice`. Create this
+        device yourself only to connect to a single module.
+
+        :param sri: address of the module, ``host:port:module``
+        :param name: name of the device (default: the name of the module)
+        :param connector: used internally, for a module of a node. Give either
+            ``sri`` or ``connector``
+        :param loglevel: logging level
+        :param logdir: directory of the log file (default: ``.secop-ophyd``)
         """
 
         self.value: SignalR

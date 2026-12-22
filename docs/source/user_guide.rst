@@ -13,15 +13,23 @@ Device Connection
 Basic Connection
 ~~~~~~~~~~~~~~~~
 
-Connect to a SECoP node using its IP address and port:
+Connect to a SEC node using its IP address and port:
 
 .. code-block:: python
 
+    from bluesky import RunEngine
     from ophyd_async.core import init_devices
     from secop_ophyd.devices import SECoPNodeDevice
 
+    # init_devices() needs the event loop of the RunEngine. With
+    # call_returns_result, RE(plan) returns a result object, whose plan_result
+    # is the return value of the plan
+    RE = RunEngine({}, call_returns_result=True)
+
     with init_devices():
         device = SECoPNodeDevice('192.168.1.100:10767')
+
+The other examples in this guide use this ``RE`` and ``device``.
 
 The device tree is automatically built from the node's descriptive data during the ``init_devices()`` context.
 
@@ -30,12 +38,12 @@ The device tree is automatically built from the node's descriptive data during t
 Device Naming
 ~~~~~~~~~~~~~
 
-By default, a device gets the SECoP node's ``equipment_id`` as its name when it connects, with dots replaced by dashes. You can give it another name:
+By default, a device gets the SEC node's ``equipment_id`` as its name when it connects, with dots replaced by dashes. You can give it another name:
 
 .. code-block:: python
 
     with init_devices():
-        # Default: the equipment_id of the SECoP node
+        # Default: the equipment_id of the SEC node
         cryo = SECoPNodeDevice('192.168.1.100:10767')
 
         # Custom name
@@ -54,24 +62,13 @@ Connection Parameters
 
 The :class:`~secop_ophyd.devices.node.SECoPNodeDevice` constructor accepts the following parameters:
 
-.. code-block:: python
-
-    SECoPNodeDevice(
-        sec_node_uri: str,           # Required: 'host:port' format
-        name: str = "",              # Optional: custom device name
-        loglevel: int | str = "INFO",  # Optional: logging level
-        logdir: str | None = None    # Optional: log file directory
-    )
-
-**Parameters explained:**
-
 - ``sec_node_uri`` (required): Connection string in ``'host:port'`` format
 
-  - ``'localhost:10767'`` - Local SECoP node
+  - ``'localhost:10767'`` - Local SEC node
   - ``'192.168.1.100:10767'`` - Network device
   - ``'device.example.com:10767'`` - Domain name
 
-- ``name`` (optional): Custom name for the device. If not provided, the device uses the SECoP node's ``equipment_id`` property.
+- ``name`` (optional): Custom name for the device. If not provided, the device uses the SEC node's ``equipment_id`` property.
 
 - ``loglevel`` (optional): Control logging verbosity. Options: ``"DEBUG"``, ``"INFO"``, ``"WARNING"``, ``"ERROR"``, ``"CRITICAL"``
 
@@ -87,55 +84,36 @@ The :class:`~secop_ophyd.devices.node.SECoPNodeDevice` constructor accepts the f
     # With custom name
     device = SECoPNodeDevice('192.168.1.100:10767', name='cryo_controller')
 
-    # With debug logging to another directory
-    device = SECoPNodeDevice(
-        '192.168.1.100:10767',
-        loglevel='DEBUG',
-        logdir='/var/log/secop'
-    )
+    # With the log file in another directory
+    device = SECoPNodeDevice('192.168.1.100:10767', logdir='/var/log/secop')
+
+As in the first example, create the device inside ``init_devices()``.
 
 Logging Configuration
 ~~~~~~~~~~~~~~~~~~~~~
 
 SECoP-Ophyd provides default logging for debugging and monitoring. Logs are written to rotating hourly log files (48 hours retention).
 
-**Default Logging:**
-
-.. code-block:: python
-
-    # Logs written to .secop-ophyd/secop-ophyd.log (default)
-    device = SECoPNodeDevice('localhost:10767')
-
-    # Change log level
-    device = SECoPNodeDevice('localhost:10767', loglevel="DEBUG")
-
-**Custom Log Directory:**
-
-.. code-block:: python
-
-    # Write logs to custom directory
-    device = SECoPNodeDevice(
-        'localhost:10767',
-        loglevel="DEBUG",
-        logdir="/var/log/secop"
-    )
-
-    # Logs written to: /var/log/secop/secop-ophyd.log
-
 **Log File Behavior:**
 
-- Default location: ``.secop-ophyd/`` in current working directory
-- Log files rotate hourly with 48-hour retention
-- Multiple devices can share the same log file
-- Logs use UTC timestamps for consistency
+- The log file is ``secop-ophyd.log`` in ``logdir``. The default directory is ``.secop-ophyd/`` in the current working directory
+- Log files rotate hourly (in UTC), and the last 48 are kept. The log entries have local timestamps
+- Nodes with the same ``logdir`` share the log file
+- All devices with the same host and port share one logger. Its log file is set by the first of them, a later ``logdir`` has no effect
 
 **Log Levels:**
 
-- ``DEBUG``: Detailed protocol messages, useful for troubleshooting
+- ``DEBUG``: Currently the same messages as ``INFO``
 - ``INFO``: General operational information (default)
-- ``WARNING``: Warning messages only
-- ``ERROR``: Error messages only
-- ``CRITICAL``: Critical errors only
+- ``WARNING``: Only warnings and errors
+- ``ERROR``: Only errors
+- ``CRITICAL``: Only critical errors
+
+.. note::
+
+   At present, the log level of a node goes back to ``INFO`` when its modules are
+   created. To log less, set it again after the node is connected, for example with
+   ``logging.getLogger("frappy:localhost:10767").setLevel("WARNING")``.
 
 Device Structure
 ----------------
@@ -171,25 +149,64 @@ Example with a temperature controller:
     └── pressure_sensor
         └── value          # Current pressure (readable)
 
+The class of a module device follows from the interface class of the module:
+
+==============================  ==========================================================================
+Interface class                 Device class
+==============================  ==========================================================================
+``Readable``                    :class:`~secop_ophyd.devices.readable.SECoPReadableDevice`
+``Writable``                    :class:`~secop_ophyd.devices.writable.SECoPWritableDevice`
+``Drivable``                    :class:`~secop_ophyd.devices.drivable.SECoPMoveableDevice`, or
+                                :class:`~secop_ophyd.devices.drivable.SECoPCompositeMoveableDevice`
+                                (see :ref:`composite-target`)
+``Acquisition``                 :class:`~secop_ophyd.devices.acquisition.control.SECoPAcquisitionDevice`
+``AcquisitionController``       :class:`~secop_ophyd.devices.acquisition.control.SECoPAcquisitionControllerDevice`
+``AcquisitionChannel``          :class:`~secop_ophyd.devices.acquisition.channel.SECoPAcquisitionChannelDevice`
+``Communicator``                :class:`~secop_ophyd.devices.base.SECoPCommunicatorDevice`
+==============================  ==========================================================================
+
+The names of custom parameters and commands start with an underscore in SECoP.
+SECoP-Ophyd removes it: the parameter ``_heater_mode`` becomes ``heater_mode``. A name
+that SECoP itself defines keeps the underscore.
+
 Working with Signals
 --------------------
 
 Reading Signals
 ~~~~~~~~~~~~~~~
 
-Read single values:
+Read the latest value of a signal in a plan with ``rd``. This neither triggers a
+measurement nor records an event:
 
 .. code-block:: python
 
     from bluesky.plan_stubs import rd
 
     def read_temperature():
-        value = yield from rd(device.temperature.value)
+        value = yield from rd(device.temperature_controller.value)
         print(f"Temperature: {value}")
         return value
 
     RE(read_temperature())
 
+To record data, use modules or signals as detectors, for example in ``count``:
+
+.. code-block:: python
+
+    from bluesky.plans import count
+
+    RE(count([device.temperature_controller, device.pressure_sensor], num=5))
+
+    # Single signals, to record other parameters in every event
+    RE(count([device.temperature_controller.value, device.temperature_controller.ramp], num=5))
+
+Triggering a ``Readable`` module, as ``count`` does, asks the SEC node for a fresh
+``value``. The events of a module have its ``value`` and, if it is settable, its
+``target``. The data key of the ``value`` is ``<node>-<module>-value``, or just
+``<node>-<module>`` for a ``Drivable`` with a scalar or array target. The other
+parameters are recorded once, as configuration, unless the SEC node or a generated
+class marks them for reading. Bluesky ignores a signal that is listed together with
+its own module, so list the ``value`` signal instead of the module in that case.
 
 Setting Signals
 ~~~~~~~~~~~~~~~
@@ -203,7 +220,7 @@ For a movable device like a temperature controller, you can set the target it sh
 1. **Module-level** (preferred): ``device.temperature_controller.set(value)``
 
    - Sets the target parameter
-   - Returns a status that completes only when the module has left its BUSY state, i.e. when it has reached the target
+   - Returns a status that completes only when the module has left its BUSY state. It fails if the module is in an ERROR or DISABLED state then
    - Use this when you want to wait for the operation to complete
 
 2. **Signal-level**: ``device.temperature_controller.target.set(value)``
@@ -217,21 +234,35 @@ For a movable device like a temperature controller, you can set the target it sh
 .. code-block:: python
 
     from bluesky.plan_stubs import abs_set, mv, one_shot, sleep, wait
+    from bluesky.preprocessors import run_decorator
 
-    # Module-level: mv waits until the temperature is reached
+    # Module-level: mv waits until the module is no longer BUSY
     RE(mv(device.temperature_controller, 300))
 
     # Signal-level: mv waits until the parameter is written
     RE(mv(device.temperature_controller.ramp, 5))
 
+    # one_shot records an event, which needs an open run
+    @run_decorator()
     def ramp_and_measure():
         # abs_set does not wait, unless it is called with wait=True
         status = yield from abs_set(device.temperature_controller, 300, group="ramp")
         while not status.done:
             yield from one_shot([device.temperature_controller])
             yield from sleep(1)
-        # raises an error if the module has not reached its target
+        # raises an error if the move has failed
         yield from wait("ramp")
+
+    RE(ramp_and_measure())
+
+.. note::
+
+   The SEC node decides when a move has ended: the value is not compared with
+   the target, and a module in a warning state counts as done. If your
+   experiment needs a certain accuracy, check the value in your plan.
+
+   A ``Drivable`` that has a ``go`` command only starts to move with this
+   command, not when its target is set. SECoP-Ophyd does not send ``go`` for it.
 
 .. note::
 
@@ -256,12 +287,15 @@ tuple. The ``status`` of a module is a tuple, so it becomes ``status_0`` (the
 status code) and ``status_1`` (the status text).
 
 If the parameter is writable, the whole struct or tuple is written with an
-additional write-only signal, named like the parameter itself. The ``target``
+additional write-only signal, named like the parameter itself. It takes a ``dict``
+for a struct and a ``tuple`` for a tuple. The ``target``
 of a ``Writable`` or ``Drivable`` module is different, see
 :ref:`composite-target`.
 
 A struct or tuple that is nested in another struct, tuple or array gets no
-signal. A warning names the parameter when the device connects.
+signal. A warning names the parameter when the device connects. If it is a
+parameter that the module's interface class needs, such as ``value`` or
+``target``, the device cannot connect.
 
 Arrays of Variable Length
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -276,7 +310,7 @@ needs ``bluesky-tiled-plugins[ragged]``.
 
 Other arrays of variable length keep the shape of their latest value in the
 data key, and their value is a nested list: arrays of strings or enums, and
-nested arrays with a variable outer dimension. A ragged array can not hold
+nested arrays with a variable outer dimension. A ragged array cannot hold
 these.
 
 .. _composite-target:
@@ -302,17 +336,17 @@ arrays:
 
 .. code-block:: python
 
-    from bluesky.plan_stubs import locate, mv
+    from bluesky.plan_stubs import locate, mv, rd
 
     # move both axes, wait until the module is IDLE again
-    RE(mv(device.stage, {"x": 1.0, "y": 2.5}))
+    RE(mv(device.xy_stage, {"x": 1.0, "y": 2.5}))
 
-    # needs RunEngine(call_returns_result=True), see the tutorial
-    # {"stage": {"setpoint": {"x": 1.0, "y": 2.5}, "readback": {"x": 1.0, "y": 2.5}}}
-    location = RE(locate(device.stage)).plan_result
+    locations = RE(locate(device.xy_stage)).plan_result
+    # {"setpoint": {"x": 1.0, "y": 2.5}, "readback": {"x": 1.0, "y": 2.5}}
+    location = locations[device.xy_stage.name]
 
-    # the same readback, member by member
-    await device.stage.value_x.get_value()  # 1.0
+    # one member of the readback
+    x = RE(rd(device.xy_stage.value_x)).plan_result  # 1.0
 
 ``set()`` is the only way to change a struct or tuple target: there is no
 signal-level ``target.set()``, and the member signals are read-only. In a generated device
@@ -346,7 +380,8 @@ also returns the result of ``get_data``:
 As a flyer, ``prepare()`` takes an
 :class:`~secop_ophyd.devices.acquisition.channel.AcquisitionGoal` (or ``None``). It writes
 ``goal`` and ``goal_enable`` and runs the module's own ``prepare`` command, if
-the module has one. ``kickoff()`` sends ``go`` and ``complete()`` waits until
+the module has one. The goal parameters are optional in SECoP; with ``None``,
+they are left as they are. ``kickoff()`` sends ``go`` and ``complete()`` waits until
 the cycle has ended. ``prepare()`` must come before every ``kickoff()``.
 
 .. code-block:: python
@@ -354,18 +389,18 @@ the cycle has ended. ``prepare()`` must come before every ``kickoff()``.
     import bluesky.plan_stubs as bps
     from secop_ophyd.devices import AcquisitionGoal
 
-    def fly(det):
+    def fly(det, goal=None):
         yield from bps.open_run()
-        yield from bps.stage(det)
-        # end the cycle when 'value' reaches 1000
-        yield from bps.prepare(det, AcquisitionGoal(goal=1000, enable=True), wait=True)
+        yield from bps.stage(det, wait=True)
+        yield from bps.prepare(det, goal, wait=True)
         yield from bps.kickoff(det, wait=True)
         yield from bps.complete(det, wait=True)
         yield from bps.collect(det)
-        yield from bps.unstage(det)
+        yield from bps.unstage(det, wait=True)
         yield from bps.close_run()
 
-    RE(fly(device.detector))
+    # end the cycle when 'value' reaches 1000
+    RE(fly(device.detector, AcquisitionGoal(goal=1000, enable=True)))
 
 ``collect()`` writes the data of the cycle into a stream named after the device:
 
@@ -381,7 +416,8 @@ the cycle has ended. ``prepare()`` must come before every ``kickoff()``.
   while acquiring, others only the final one.
 
 ``collect()`` can also run while the cycle is still running. Each call hands
-over the data gathered since the previous one. To record data while the
+over the data gathered since the previous one, except for a module that only has
+``get_data``: there, each call returns the complete data measured so far. To record data while the
 acquisition runs, let bluesky collect periodically until ``complete()``
 returns:
 
@@ -389,15 +425,17 @@ returns:
 
     def fly_live(det):
         yield from bps.open_run()
-        yield from bps.stage(det)
+        yield from bps.stage(det, wait=True)
         yield from bps.prepare(det, None, wait=True)
         yield from bps.kickoff(det, wait=True)
         # collect every 2 s until the acquisition has ended
         yield from bps.collect_while_completing([det], [det], flush_period=2)
-        yield from bps.unstage(det)
+        yield from bps.unstage(det, wait=True)
         yield from bps.close_run()
 
-``stop()`` ends a running cycle with the module's ``stop`` command. When the
+``stop()`` ends a running cycle with the module's ``stop`` command. If the module
+has none, ``stop()`` only logs a warning, and the cycle goes on until the SEC node
+ends it. When the
 RunEngine pauses, the device stops a cycle that it started itself. On resume,
 the RunEngine runs the plan again from its last checkpoint, which starts a new
 cycle.
@@ -431,8 +469,8 @@ of the controller, named by their role, and are not module devices of the node:
 
 ``collect()`` writes one stream per channel, named after the channel
 (``<node>-control-t``, ``<node>-control-monitor``). Each stream holds the
-``get_data`` result or the buffered updates of that channel, as described
-above. A role that is not a valid Python name, or that is already used on the
+samples, the ``get_data`` result or the buffered updates of that channel, as
+described above. A role that is not a valid Python name, or that is already used on the
 controller, gets cleaned up: the role ``read`` becomes ``control.read_``. A
 warning names the attribute. A channel that no controller lists stays a module
 device of the node.
@@ -448,7 +486,8 @@ the interface class ``_BufferedAcquisitionChannel`` of nodebook's SEC nodes).
 ``get_data_since(start)`` returns the samples from index ``start`` on, at most
 a node-defined number of them, together with the id of the acquisition, the
 number of samples recorded so far and whether the acquisition has ended. The
-samples come as a SECoP ``matrix``, whose sample dimension is the last one.
+samples come as a SECoP ``matrix``, whose sample dimension is the last one in
+the node's description, and the first one of the numpy array.
 
 For such a channel:
 
@@ -475,13 +514,6 @@ For such a channel:
 secop-ophyd remembers which acquisition it reads and how far, so any number of
 clients can fetch from the same channel. A new acquisition (one ``go`` that
 does not continue a held one) starts over at its first sample.
-
-.. note::
-
-   A SECoP command whose name is also a bluesky method gets a trailing
-   underscore: the ``prepare`` command of an acquisition is
-   ``device.detector.prepare_``, since ``device.detector.prepare()`` is the
-   bluesky ``prepare``.
 
 Using SECoP Commands
 --------------------
@@ -511,7 +543,10 @@ A generated device class shows how each command is called (see
 ``await device.module.configure.execute(mode="auto", setpoint=100)``.
 
 The module's ``stop`` command is not a ``Command`` device: it is the ``stop()``
-method of the module device.
+method of the module device. Another command whose name is also a Bluesky method
+gets a trailing underscore: the ``prepare`` command of an acquisition is
+``device.detector.prepare_``, since ``device.detector.prepare()`` is the Bluesky
+``prepare``.
 
 Return Values
 ~~~~~~~~~~~~~
@@ -525,7 +560,6 @@ is the return value of the command:
         status = yield from execute(device.module.get_info, group="cmd", wait=True)
         return status.result()
 
-    # needs RunEngine(call_returns_result=True)
     info = RE(get_info()).plan_result
 
 Waiting for Long Operations
@@ -533,7 +567,8 @@ Waiting for Long Operations
 
 A SECoP command returns immediately. If the operation it has started takes
 longer, the module goes into its BUSY state until the operation has finished.
-All commands accept the argument ``wait_for_idle=True`` to wait for that:
+The commands of a module with a status accept the argument ``wait_for_idle=True``
+to wait for that:
 
 .. code-block:: python
 
@@ -548,13 +583,15 @@ operations that may take longer, wait for the module separately:
 
     def home():
         yield from execute(device.module.home, group="cmd", wait=True)
-        yield from wait_for([device.module.wait_for_idle])
+        # raises an error if the module is not IDLE after 120 s
+        yield from wait_for([device.module.wait_for_idle], timeout=120)
 
     RE(home())
 
 ``wait_for_idle()`` returns when the module is IDLE or in a warning state. It
 does not raise an error if the operation fails: while the module is in an ERROR
-state, it keeps waiting.
+or DISABLED state, it keeps waiting, so always give a timeout. For an acquisition
+module it returns in that case, so check the status afterwards.
 
 
 .. _class-file-generation:
@@ -594,14 +631,16 @@ bluesky event loop (inside async code, ``await`` it instead):
 
 Each node is written to a file of its own, named after the node class, which is
 named after the ``equipment_id`` of the node. The default output directory is
-``secop_ophyd_devs/`` in the current working directory.
+``secop_ophyd_devs/`` in the current working directory. Use a directory that holds
+only generated files: its ``__init__.py`` is overwritten, and imports a class from
+every Python file in the directory.
 
 The generated code will look similar to the example below, with signals annotated with
 their types, and commands annotated with their argument and result types. Enums are
 generated for parameters with the SECoP enum type.
 
 The class of a module is named after the last part of its ``implementation``
-property. Modules with the same implementation share one class. Enum classes are
+property, or after the module if it has none. Modules with the same implementation share one class. Enum classes are
 named after the module class and the parameter. If the modules sharing a class have
 enums with different members, the members are merged, and the enum class is derived
 from ``SupersetEnum`` instead of ``StrictEnum``.
@@ -687,10 +726,10 @@ from ``SupersetEnum`` instead of ``StrictEnum``.
 
     Annotations for signals include:
 
-    - **Signal type** (e.g., ``SignalR``, ``SignalRW``)
-    - **Signal data type** (e.g., ``float``, ``str``,... (`SignalDatatype <https://blueskyproject.io/ophyd-async/main/_api/ophyd_async/ophyd_async.core.html#ophyd_async.core.SignalDatatypeT>`_)
+    - **Signal type** (e.g., ``SignalR``, ``SignalRW``, ``SignalW``)
+    - **Signal data type** (e.g., ``float``, ``str``, see `SignalDatatype <https://blueskyproject.io/ophyd-async/main/_api/ophyd_async/ophyd_async.core.html#ophyd_async.core.SignalDatatype>`_)
     - **Format** declares if the signal represents a **read** or a **config** signal (`StandardReadableFormat <https://blueskyproject.io/ophyd-async/main/_api/ophyd_async/ophyd_async.core.html#ophyd_async.core.StandardReadableFormat>`_)
-    - **SECoP attribute type** ``ParamT`` the signal represents a SECoP parameter (data is dynamic at runtime) or ``PropT`` the signal represents a SECoP property (static metadata at runtime, can only change on reconnect)
+    - **SECoP attribute type** ``ParamT`` for a SECoP parameter (data is dynamic at runtime), ``ParamMemberT`` for one member of a struct or tuple parameter, or ``PropT`` for a SECoP property (static metadata)
 
 
 
@@ -710,14 +749,15 @@ Using Generated Classes
         cryo_node = Cryo_7_frappy_demo('localhost:10800')
 
     # Now you have autocompletion!
-    cryo_node.cryo.  # IDE shows: value, target, ramp, status_0, etc.
+    cryo_node.cryo.value  # after 'cryo_node.cryo.', the IDE shows: value, target, ramp, ...
 
 
 
 .. warning::
 
-   Regenerate class files whenever the static metadata of a SECoP node changes!
-   This can happen on every new connection to a SEC node.
+   Regenerate class files whenever the static metadata of a SEC node changes!
+   This can happen on every new connection to a SEC node. If a generated class does
+   not fit the node any more, connecting raises an error.
 
 
 
@@ -738,17 +778,34 @@ created outside of it is not connected, and has no modules:
         device = SECoPNodeDevice('localhost:10800')
 
     # In async code, no RunEngine is needed
-    async with init_devices():
-        device = SECoPNodeDevice('localhost:10800')
+    async def connect():
+        async with init_devices():
+            device = SECoPNodeDevice('localhost:10800')
+        return device
 
 
 Advanced Topics
 ---------------
 
+Testing Plans without a SEC Node
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A generated device class can be connected in the mock mode of ophyd-async, which
+does not contact the SEC node. A move then reaches its target at once:
+
+.. code-block:: python
+
+    with init_devices(mock=True):
+        cryo_node = Cryo_7_frappy_demo('localhost:10800', name='cryo_node')
+
+A plain ``SECoPNodeDevice`` has no modules in mock mode, because they are only known
+from the description of the SEC node.
+
 Mixed Device Ecosystems
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Use SECoP devices alongside EPICS, Tango, or other protocols:
+Use SECoP devices alongside EPICS, Tango, or other protocols. This example needs
+the EPICS support of ophyd-async (``pip install "ophyd-async[ca]"``):
 
 .. code-block:: python
 

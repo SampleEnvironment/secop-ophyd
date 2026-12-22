@@ -2,22 +2,26 @@ Tutorial: Gas Dosing Demo
 =========================
 
 This tutorial demonstrates SECoP-Ophyd with the simulated sample environment of a
-catalysis experiment. We'll walk through connecting to SECoP nodes, generating device classes,
+catalysis experiment. We'll walk through connecting to SEC nodes, generating device classes,
 and building complex experimental plans.
 
 Demo Setup
 ----------
 
-The demo uses Docker containers running simulated SECoP nodes. Clone the
+The demo uses Docker containers running simulated SEC nodes. It needs a Linux
+machine with ``make``, ``uv`` and Docker with the compose plugin. Clone the
 `secop-sim <https://codebase.helmholtz.cloud/rock-it-secop/secop-sim>`_ demo
-repository and start the simulation with:
+repository and start the simulation in it with:
 
 .. code-block:: bash
 
     make sim      # Create the Python environment and start the SEC nodes
     make frappy   # The same, and open the Frappy GUI
+    make stop     # Stop the SEC nodes when you are finished
 
-This tutorial uses two of its SECoP nodes:
+Run the code of this tutorial with the Python environment in ``.venv``.
+
+This tutorial uses two of its SEC nodes:
 
 - **gas_dosing** on port 10801 - Mass flow controllers for different gases
 - **reactor_cell** on port 10802 - Temperature regulation and monitoring
@@ -62,7 +66,7 @@ First, we set up the Bluesky Run Engine with standard callbacks:
     # Add metadata to all runs
     RE.md["investigation_id"] = "demo_experiment_001"
 
-Connecting to SECoP Nodes
+Connecting to SEC Nodes
 --------------------------
 
 The :class:`~secop_ophyd.devices.node.SECoPNodeDevice` automatically builds the device tree
@@ -71,15 +75,11 @@ from the node's description upon connection:
 .. code-block:: python
 
     with init_devices():
-        gas_dosing_introspected = SECoPNodeDevice('localhost:10801', loglevel="DEBUG")
-        reactor_cell_introspected = SECoPNodeDevice('localhost:10802', loglevel="INFO")
+        gas_dosing_introspected = SECoPNodeDevice('localhost:10801')
+        reactor_cell_introspected = SECoPNodeDevice('localhost:10802')
 
-**Log Levels:**
-
-- ``"DEBUG"``: Logs all messages sent/received by the Frappy client
-- ``"INFO"``: Standard operational messages (default)
-- ``"WARNING"``: Only warnings and errors
-- ``"ERROR"``: Only errors
+The devices log to ``.secop-ophyd/`` in the current working directory, see the
+:doc:`user_guide`.
 
 The ``init_devices()`` context manager is part of ophyd-async and ensures proper
 connection. Learn more about `device connection strategies
@@ -110,7 +110,7 @@ This writes one file per SEC node into ``secop_ophyd_devs/`` in your current wor
 directory, ``Sim_gas_dosing.py`` and ``Sim_reactor_cell.py``, named after the generated node
 class. The name of the class comes from the ``equipment_id`` of the node. An ``__init__.py`` is also (re)generated there, making the directory an importable
 package that re-exports every generated node class. Regenerating always fully overwrites
-that node's file. You can specify a custom output directory:
+that node's file. You can specify a custom output directory, which should hold only generated files:
 
 .. code-block:: python
 
@@ -120,12 +120,12 @@ that node's file. You can specify a custom output directory:
 
 
 Each generated class file contains declarative device definitions that match the
-structure of the SECoP node. Signals are annotated with their types, and commands
+structure of the SEC node. Signals are annotated with their types, and commands
 with the types of their argument and result.
 
 .. warning::
 
-    Regenerate class files whenever the SECoP node structure changes (e.g., after
+    Regenerate class files whenever the SEC node structure changes (e.g., after
     firmware updates or configuration modifications).
 
 Using the Generated Classes
@@ -137,10 +137,10 @@ Import the generated classes and instantiate your devices from the generated cla
 
     from secop_ophyd_devs import Sim_gas_dosing, Sim_reactor_cell
 
-    # once the class files are generated, instantiate your devices using the generated classes
+    # once the class files are generated, instantiate your devices using them
     with init_devices():
-        gas_dosing = Sim_gas_dosing('localhost:10801', loglevel="DEBUG")
-        reactor_cell = Sim_reactor_cell('localhost:10802', loglevel="INFO")
+        gas_dosing = Sim_gas_dosing('localhost:10801')
+        reactor_cell = Sim_reactor_cell('localhost:10802')
 
 
 Now your IDE will provide autocompletion and type checking for all device attributes.
@@ -233,8 +233,9 @@ is IDLE again:
         yield from bps.execute(
             mfc.test_cmd, group='cmd', wait=True, name='test', id=245, sort=True
         )
-        yield from bps.wait_for([mfc.wait_for_idle])
-        print("Operation completed!")
+        # raises an error if the module is not IDLE after 60 s
+        yield from bps.wait_for([mfc.wait_for_idle], timeout=60)
+        print("The module is IDLE again")
 
     RE(wait_for_completion())
 
@@ -269,7 +270,7 @@ Defining Gas Mixtures
 
 .. code-block:: python
 
-    # Gas flows in ml/min for each mass flow controller
+    # Gas flows in mln/min for each mass flow controller
     # Format: (MFC1, MFC2, MFC3) = (N2, H2, CO)
     gas_flows = {
         "N2": (30, 0, 0),
@@ -294,6 +295,9 @@ Gas Setting Plan
 
 Temperature Ramping with Data Collection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``bps.one_shot`` records one event. It needs an open run, so this plan and the next one
+only work inside a plan that opens one, such as the complete experiment below.
 
 .. code-block:: python
 
@@ -331,13 +335,12 @@ Temperature Ramping with Data Collection
                 reactor_cell.temperature_reg,
                 reactor_cell.temperature_sam
             ])
-            yield from bps.checkpoint()
             yield from bps.sleep(interval)
 
         # Raises an error if the ramp has failed
         yield from bps.wait('ramp')
 
-        # Confirm target reached
+        # Show the temperature reached
         temp = yield from rd(reactor_cell.temperature_reg.value)
         print(f"Temperature achieved: {temp} °C")
 
@@ -372,7 +375,6 @@ Dwell Plan
                 reactor_cell.temperature_reg,
                 reactor_cell.temperature_sam
             ])
-            yield from bps.checkpoint()
             yield from bps.sleep(interval)
 
 Complete Catalysis Experiment
