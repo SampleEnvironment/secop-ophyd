@@ -25,30 +25,29 @@ Connect to a SECoP node using its IP address and port:
 
 The device tree is automatically built from the node's descriptive data during the ``init_devices()`` context.
 
-**Important:** The connection must be established within an ``init_devices()`` context manager, which handles the asynchronous connection setup.
+``init_devices()`` connects all devices that are created inside it, when its block ends. Before that, a device has no modules yet.
 
 Device Naming
 ~~~~~~~~~~~~~
 
-By default, devices use the SECoP node's ``equipment_id`` property as their name. You can customize this:
+By default, a device gets the SECoP node's ``equipment_id`` as its name when it connects, with dots replaced by dashes. You can give it another name:
 
 .. code-block:: python
 
-    # Default: uses equipment_id from SECoP node
-    device = SECoPNodeDevice('192.168.1.100:10767')
-    print(device.name)  # e.g., "CRYO-01"
+    with init_devices():
+        # Default: the equipment_id of the SECoP node
+        cryo = SECoPNodeDevice('192.168.1.100:10767')
 
-    # Custom name
-    device = SECoPNodeDevice('192.168.1.100:10767', name='my_cryostat')
-    print(device.name)  # "my_cryostat"
+        # Custom name
+        magnet = SECoPNodeDevice('192.168.1.101:10767', name='my_magnet')
 
-    # With prefix (useful for multiple similar devices)
-    device = SECoPNodeDevice(
-        '192.168.1.100:10767',
-        prefix='beamline_A_',
-        name='cryo'
-    )
-    print(device.name)  # "beamline_A_cryo"
+    print(cryo.name)    # e.g. "CRYO-01"
+    print(magnet.name)  # "my_magnet"
+
+The names of modules and signals start with the name of the node, for example
+``my_magnet-field-ramp``. They are the data keys in the Bluesky documents. A
+warning is given for names of more than 63 characters, which are too long for
+Tiled's storage; a shorter ``name`` for the node helps.
 
 Connection Parameters
 ~~~~~~~~~~~~~~~~~~~~~
@@ -59,9 +58,8 @@ The :class:`~secop_ophyd.devices.node.SECoPNodeDevice` constructor accepts the f
 
     SECoPNodeDevice(
         sec_node_uri: str,           # Required: 'host:port' format
-        prefix: str = "",            # Optional: prefix for device name
         name: str = "",              # Optional: custom device name
-        loglevel: str = "INFO",      # Optional: logging level
+        loglevel: int | str = "INFO",  # Optional: logging level
         logdir: str | None = None    # Optional: log file directory
     )
 
@@ -72,8 +70,6 @@ The :class:`~secop_ophyd.devices.node.SECoPNodeDevice` constructor accepts the f
   - ``'localhost:10767'`` - Local SECoP node
   - ``'192.168.1.100:10767'`` - Network device
   - ``'device.example.com:10767'`` - Domain name
-
-- ``prefix`` (optional): String prefix added to the device name. Useful when managing multiple devices.
 
 - ``name`` (optional): Custom name for the device. If not provided, the device uses the SECoP node's ``equipment_id`` property.
 
@@ -91,10 +87,9 @@ The :class:`~secop_ophyd.devices.node.SECoPNodeDevice` constructor accepts the f
     # With custom name
     device = SECoPNodeDevice('192.168.1.100:10767', name='cryo_controller')
 
-    # With prefix and logging to file
+    # With debug logging to another directory
     device = SECoPNodeDevice(
         '192.168.1.100:10767',
-        prefix='lab1_',
         loglevel='DEBUG',
         logdir='/var/log/secop'
     )
@@ -156,10 +151,10 @@ A SECoP-Ophyd device follows this structure:
     ├── SECoPMoveableDevice (Module)
     │   ├── parameter_a (Signal)
     │   ├── parameter_b (Signal)
-    │   └── command_x (Method)
+    │   └── command_x (Command)
     └── SECoPReadableDevice (Module)
         ├── parameter_c (Signal)
-        └── command_y (Method)
+        └── command_y (Command)
 
 Example with a temperature controller:
 
@@ -170,8 +165,9 @@ Example with a temperature controller:
     │   ├── value          # Current temperature (readable)
     │   ├── target         # Target temperature (readable/writable)
     │   ├── ramp           # Ramp rate (readable/writable)
-    │   ├── status         # Device status
-    │   └── reset()        # Reset command
+    │   ├── status_0       # Status code, e.g. IDLE or BUSY
+    │   ├── status_1       # Status text
+    │   └── reset          # Reset command
     └── pressure_sensor
         └── value          # Current pressure (readable)
 
@@ -206,36 +202,66 @@ For a movable device like a temperature controller, you can set the target it sh
 
 1. **Module-level** (preferred): ``device.temperature_controller.set(value)``
 
-   - Sets the target parameter AND waits for the device to reach the setpoint
-   - Returns a status that completes only when the module returns to IDLE state
+   - Sets the target parameter
+   - Returns a status that completes only when the module has left its BUSY state, i.e. when it has reached the target
    - Use this when you want to wait for the operation to complete
 
 2. **Signal-level**: ``device.temperature_controller.target.set(value)``
 
    - Only sets the target parameter value
-   - Returns immediately once the parameter is written
-   - Use this for setting config parameters
+   - Returns a status that completes once the parameter is written
+   - Use this for setting config parameters, such as ``ramp``
 
 **Examples:**
 
 .. code-block:: python
 
-    from bluesky.plan_stubs import mv, abs_set
+    from bluesky.plan_stubs import abs_set, mv, one_shot, sleep, wait
 
-    # Module-level set - waits until temperature is reached
-    RE(abs_set(device.temperature_controller, 300))
+    # Module-level: mv waits until the temperature is reached
+    RE(mv(device.temperature_controller, 300))
 
-    # Signal-level set - returns immediately after setting target
-    RE(abs_set(device.temperature_controller.target, 300))
+    # Signal-level: mv waits until the parameter is written
+    RE(mv(device.temperature_controller.ramp, 5))
 
-    # Explicitly control wait behavior
-    RE(abs_set(device.temperature_controller, 300, wait=True))   # Wait for completion
-    RE(abs_set(device.temperature_controller, 300, wait=False))  # Don't wait
+    def ramp_and_measure():
+        # abs_set does not wait, unless it is called with wait=True
+        status = yield from abs_set(device.temperature_controller, 300, group="ramp")
+        while not status.done:
+            yield from one_shot([device.temperature_controller])
+            yield from sleep(1)
+        # raises an error if the module has not reached its target
+        yield from wait("ramp")
 
+.. note::
+
+   The RunEngine calls ``stop()`` on every device a plan has moved, at the end
+   of each ``RE()`` call and when a plan is paused. For a ``Drivable`` this
+   sends the module's ``stop`` command. So a move that a plan did not wait for
+   ends with the plan, and a module that reacts to ``stop`` even when it is not
+   moving (e.g. by going to a safe state) does so after every plan that has
+   moved it.
 
 .. note::
 
    For ``Writable`` and ``Drivable`` modules, prefer module-level ``set()`` to ensure operations complete before proceeding. A ``Writable`` (:class:`~secop_ophyd.devices.writable.SECoPWritableDevice`) is set the same way as a ``Drivable``, but has no ``stop()``. For other parameters, use signal-level ``set()``.
+
+Struct and Tuple Parameters
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Bluesky event can only hold scalars and arrays. A parameter that is a SECoP
+struct or tuple therefore becomes one read-only signal per member, named
+``<parameter>_<member>``, or ``<parameter>_0``, ``<parameter>_1``, ... for a
+tuple. The ``status`` of a module is a tuple, so it becomes ``status_0`` (the
+status code) and ``status_1`` (the status text).
+
+If the parameter is writable, the whole struct or tuple is written with an
+additional write-only signal, named like the parameter itself. The ``target``
+of a ``Writable`` or ``Drivable`` module is different, see
+:ref:`composite-target`.
+
+A struct or tuple that is nested in another struct, tuple or array gets no
+signal. A warning names the parameter when the device connects.
 
 Arrays of Variable Length
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -252,6 +278,8 @@ Other arrays of variable length keep the shape of their latest value in the
 data key, and their value is a nested list: arrays of strings or enums, and
 nested arrays with a variable outer dimension. A ragged array can not hold
 these.
+
+.. _composite-target:
 
 Devices with a Struct or Tuple Target
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -461,46 +489,72 @@ Using SECoP Commands
 Command Basics
 ~~~~~~~~~~~~~~
 
-SECoP commands are wrapped as bluesky plans. Use ``RE()`` to execute them. Commands should return immediately.
-For some long-running operations, the device will go into a BUSY state, and you may want to wait until the device returns to IDLE state.
+Every SECoP command is an ophyd-async ``Command`` device. In a plan, it is called
+with the ``execute`` plan stub. A command that has neither an argument nor a
+result is a ``TriggerableCommand``, which can also be used with ``trigger``:
 
 .. code-block:: python
 
-    # Call a command without arguments
-    RE(device.module.reset())
+    from bluesky.plan_stubs import execute, trigger
 
-    # Call a command with arguments
-    RE(device.module.configure(arg =  {'mode': 'auto', 'setpoint': 100}))
+    # A command without argument and result
+    RE(trigger(device.module.reset, wait=True))
 
-All commands plans accept a ``wait_for_idle`` parameter:
+    # A struct argument is passed as one keyword argument per member
+    RE(execute(device.module.configure, group="cmd", wait=True, mode="auto", setpoint=100))
 
-.. code-block:: python
+    # Any other argument is called 'arg'
+    RE(execute(device.module.load_program, group="cmd", wait=True, arg="ramp_1"))
 
-    # Return immediately (default)
-    RE(device.module.command(arg=value, wait_for_idle=False))
+A generated device class shows how each command is called (see
+:ref:`class-file-generation`). In async code, ``await`` the command instead:
+``await device.module.configure.execute(mode="auto", setpoint=100)``.
 
-    # Wait for device to return to IDLE state
-    RE(device.module.command(arg=value, wait_for_idle=True))
-
-.. note::
-
-   For commands that trigger long operations, set ``wait_for_idle=True`` to ensure the plan waits until the operation completes.
-
+The module's ``stop`` command is not a ``Command`` device: it is the ``stop()``
+method of the module device.
 
 Return Values
 ~~~~~~~~~~~~~
 
-Capture command return values:
+``execute`` returns a status. When the command is done, ``result()`` of the status
+is the return value of the command:
 
 .. code-block:: python
 
-    def get_status():
-        result = yield from device.module.get_info()
-        print(f"Device info: {result}")
-        return result
+    def get_info():
+        status = yield from execute(device.module.get_info, group="cmd", wait=True)
+        return status.result()
 
-    info = RE(get_status())
+    # needs RunEngine(call_returns_result=True)
+    info = RE(get_info()).plan_result
 
+Waiting for Long Operations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A SECoP command returns immediately. If the operation it has started takes
+longer, the module goes into its BUSY state until the operation has finished.
+All commands accept the argument ``wait_for_idle=True`` to wait for that:
+
+.. code-block:: python
+
+    RE(execute(device.module.home, group="cmd", wait=True, wait_for_idle=True))
+
+The command as a whole, including this wait, times out after 10 seconds. For
+operations that may take longer, wait for the module separately:
+
+.. code-block:: python
+
+    from bluesky.plan_stubs import wait_for
+
+    def home():
+        yield from execute(device.module.home, group="cmd", wait=True)
+        yield from wait_for([device.module.wait_for_idle])
+
+    RE(home())
+
+``wait_for_idle()`` returns when the module is IDLE or in a warning state. It
+does not raise an error if the operation fails: while the module is in an ERROR
+state, it keeps waiting.
 
 
 .. _class-file-generation:
@@ -531,30 +585,45 @@ bluesky event loop (inside async code, ``await`` it instead):
     with init_devices():
         device = SECoPNodeDevice('localhost:10800')
 
-    # Generate class file in current directory
+    # Generate the class file in ./secop_ophyd_devs/
     call_in_bluesky_event_loop(device.class_from_instance())
 
     # Or specify output directory
     call_in_bluesky_event_loop(device.class_from_instance('/path/to/output'))
 
 
-The generated code will look similar to the example below, with signals annotated with
-their types and commands as method stubs. Enums are generated for parameters with the
-SECoP enum type.
+Each node is written to a file of its own, named after the node class, which is
+named after the ``equipment_id`` of the node. The default output directory is
+``secop_ophyd_devs/`` in the current working directory.
 
-Enum classes are namespaced under the module device class and
-parameter name. Should multipe enums have the same name, theyre members are merged,
-and the class will be derived from ``SupersetEnum`` instead of ``StrictEnum``.
+The generated code will look similar to the example below, with signals annotated with
+their types, and commands annotated with their argument and result types. Enums are
+generated for parameters with the SECoP enum type.
+
+The class of a module is named after the last part of its ``implementation``
+property. Modules with the same implementation share one class. Enum classes are
+named after the module class and the parameter. If the modules sharing a class have
+enums with different members, the members are merged, and the enum class is derived
+from ``SupersetEnum`` instead of ``StrictEnum``.
 
 .. code-block:: python
 
     from typing import Annotated as A
 
-    from ophyd_async.core import SignalR, SignalRW, StandardReadableFormat as Format, StrictEnum
+    from ophyd_async.core import SignalR, SignalRW, SignalW, StandardReadableFormat as Format, StrictEnum
 
     from numpy import ndarray
 
-    from secop_ophyd.devices import ParameterType as ParamT, PropertyType as PropT, SECoPMoveableDevice, SECoPNodeDevice
+    from secop_ophyd.devices import ParameterMemberType as ParamMemberT, ParameterType as ParamT, PropertyType as PropT, SECoPMoveableDevice, SECoPNodeDevice
+
+
+    class Cryostat_Status_0_Enum(StrictEnum):
+        """status.0 enum for `Cryostat`."""
+
+        IDLE = "IDLE"
+        WARN = "WARN"
+        BUSY = "BUSY"
+        ERROR = "ERROR"
 
 
     class Cryostat_Mode_Enum(StrictEnum):
@@ -565,19 +634,22 @@ and the class will be derived from ``SupersetEnum`` instead of ``StrictEnum``.
         OPENLOOP = "openloop"
 
 
-    class Cryostat(SECoPMoveableDevice):
+    class Cryostat(SECoPMoveableDevice[float]):
         """A simulated cc cryostat with heat-load, specific heat for the sample and a temperature dependent heat-link between sample and regulation."""
 
         # Module Properties
         group: A[SignalR[str], PropT()]
         description: A[SignalR[str], PropT()]
+        meaning_function: A[SignalR[str], PropT()]
+        meaning_importance: A[SignalR[int], PropT()]
         implementation: A[SignalR[str], PropT()]
         interface_classes: A[SignalR[ndarray], PropT()]
         features: A[SignalR[ndarray], PropT()]
 
         # Module Parameters
         value: A[SignalR[float], ParamT(), Format.HINTED_SIGNAL]  # regulation temperature; Unit: (K)
-        status: A[SignalR[ndarray], ParamT()]  # current status of the module
+        status_0: A[SignalR[Cryostat_Status_0_Enum], ParamMemberT("status", "0")]  # current status of the module
+        status_1: A[SignalR[str], ParamMemberT("status", "1")]  # current status of the module
         target: A[SignalRW[float], ParamT(), Format.HINTED_SIGNAL]  # target temperature; Unit: (K)
         ramp: A[SignalRW[float], ParamT()]  # ramping speed of the setpoint; Unit: (K/min)
         setpoint: A[SignalR[float], ParamT()]  # current setpoint during ramping else target; Unit: (K)
@@ -585,7 +657,10 @@ and the class will be derived from ``SupersetEnum`` instead of ``StrictEnum``.
         maxpower: A[SignalRW[float], ParamT()]  # Maximum heater power; Unit: (W)
         heater: A[SignalR[float], ParamT()]  # current heater setting; Unit: (%)
         heaterpower: A[SignalR[float], ParamT()]  # current heater power; Unit: (W)
-        pid: A[SignalRW[ndarray], ParamT()]  # regulation coefficients
+        pid_0: A[SignalR[float], ParamMemberT("pid", "0")]  # regulation coefficients
+        pid_1: A[SignalR[float], ParamMemberT("pid", "1")]  # regulation coefficients
+        pid_2: A[SignalR[float], ParamMemberT("pid", "2")]  # regulation coefficients
+        pid: A[SignalW[ndarray], ParamT()]  # regulation coefficients
         p: A[SignalRW[float], ParamT()]  # regulation coefficient 'p'; Unit: (%/K)
         i: A[SignalRW[float], ParamT()]  # regulation coefficient 'i'
         d: A[SignalRW[float], ParamT()]  # regulation coefficient 'd'
@@ -606,7 +681,6 @@ and the class will be derived from ``SupersetEnum`` instead of ``StrictEnum``.
         equipment_id: A[SignalR[str], PropT()]
         firmware: A[SignalR[str], PropT()]
         description: A[SignalR[str], PropT()]
-        _interfaces: A[SignalR[ndarray], PropT()]
 
 
 .. note::
@@ -629,17 +703,14 @@ Using Generated Classes
     # Import generated classes -- each node is written to its own file,
     # named after the node class, inside secop_ophyd_devs/, which is an
     # importable package
-    from secop_ophyd_devs import MyDevice
+    from secop_ophyd_devs import Cryo_7_frappy_demo
 
-    # Instatiate device using generated class
+    # Instantiate the device using the generated class
     with init_devices():
-        cryo_node = MyDevice('localhost:10800')
+        cryo_node = Cryo_7_frappy_demo('localhost:10800')
 
     # Now you have autocompletion!
-    cryo_node.cryo.  # IDE shows: value, target, ramp, status, etc.
-
-
-
+    cryo_node.cryo.  # IDE shows: value, target, ramp, status_0, etc.
 
 
 
@@ -657,32 +728,18 @@ Best Practices
 Connection Management
 ~~~~~~~~~~~~~~~~~~~~~
 
-With or without a runengine involved always use ``init_devices()`` context manager:
+Create devices inside the ``init_devices()`` context manager. A device that is
+created outside of it is not connected, and has no modules:
 
 .. code-block:: python
 
-    # Good
+    # In scripts and notebooks, after the RunEngine has been created
     with init_devices():
         device = SECoPNodeDevice('localhost:10800')
-    # Device is properly connected and cleaned up
 
-    # Bad - no cleanup
-    device = SECoPNodeDevice('localhost:10800')
-
-
-Wait Strategies
-~~~~~~~~~~~~~~~
-
-Choose appropriate wait strategies for commands:
-
-.. code-block:: python
-
-    # Quick commands - no wait needed
-    RE(device.module.get_status(wait_for_idle=False))
-
-    # Long operations - wait for completion
-    RE(device.motor.move_to(100, wait_for_idle=True))
-
+    # In async code, no RunEngine is needed
+    async with init_devices():
+        device = SECoPNodeDevice('localhost:10800')
 
 
 Advanced Topics
@@ -695,18 +752,18 @@ Use SECoP devices alongside EPICS, Tango, or other protocols:
 
 .. code-block:: python
 
-    from ophyd import EpicsMotor
-    from ophyd_async.tango import TangoDevice
+    from bluesky.plan_stubs import mv
+    from bluesky.plans import scan
+    from ophyd_async.epics.motor import Motor
 
     # Mix different device types
     with init_devices():
-        secop_temp = SECoPNodeDevice('localhost:10800')
-        epics_motor = EpicsMotor('XF:31IDA-OP{Tbl-Ax:X1}Mtr', name='motor')
-        tango_detector = TangoDevice('sys/tg_test/1')
+        cryo_node = SECoPNodeDevice('localhost:10800')
+        motor = Motor('XF:31IDA-OP{Tbl-Ax:X1}Mtr')
 
     # Use together in plans
-    RE(scan([tango_detector], epics_motor, 0, 10, 11))
-    RE(mv(secop_temp.target, 300))
+    RE(mv(cryo_node.cryo, 300))
+    RE(scan([cryo_node.cryo], motor, 0, 10, 11))
 
 
 Further Resources

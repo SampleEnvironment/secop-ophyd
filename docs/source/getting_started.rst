@@ -10,13 +10,14 @@ Install secop-ophyd using pip:
 
     pip install secop-ophyd
 
-For development, clone the repository and install with development dependencies:
+For development, clone the repository and install it with its development
+dependencies, using `uv <https://docs.astral.sh/uv/>`_:
 
 .. code-block:: bash
 
     git clone https://github.com/SampleEnvironment/secop-ophyd.git
     cd secop-ophyd
-    pip install -e ".[dev]"
+    uv sync
 
 Prerequisites
 -------------
@@ -26,7 +27,7 @@ experiment orchestration framework. Before using this package, you should have:
 
 - A SECoP node (hardware device or simulation) accessible over the network
 - Basic familiarity with `Bluesky <https://blueskyproject.io/>`_ and `Ophyd-async <https://blueskyproject.io/ophyd-async/>`_
-- Python 3.10 or later
+- Python 3.11 or later
 
 Quick Start
 -----------
@@ -66,7 +67,7 @@ ophyd-async devices from SECoP nodes. It:
 - Connects to a SECoP node via IP address and port
 - Automatically builds the device tree from the node's description
 - Creates ophyd-async signals and devices for all parameters and modules
-- Exposes SECoP commands as Bluesky plan methods
+- Exposes SECoP commands as ophyd-async ``Command`` devices
 
 Ophyd Device from introspection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -76,7 +77,8 @@ generated** at connection time, by introspecting the SECoP node's metadata. This
 
 - No manual device class definition is needed
 - The device structure matches the structure defined in the SEC node
-- Changes to the SECoP node are automatically reflected
+- Changes to the SECoP node are picked up when a new device is created. If the
+  description changes while a device is connected, create the device again
 
 However, for better development experience with type hints and autocompletion, you can generate
 declarative device class files (see :ref:`user guide section <class-file-generation>`).

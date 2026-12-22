@@ -1,26 +1,29 @@
 Tutorial: Gas Dosing Demo
-==========================
+=========================
 
-This tutorial demonstrates the full capabilities of SECoP-Ophyd integration using a simulated
-gas dosing system. We'll walk through connecting to SECoP nodes, generating device classes,
+This tutorial demonstrates SECoP-Ophyd with the simulated sample environment of a
+catalysis experiment. We'll walk through connecting to SECoP nodes, generating device classes,
 and building complex experimental plans.
 
 Demo Setup
 ----------
 
-The demo uses Docker containers running SECoP nodes for a gas dosing system and reactor cell.
-If you're using the `secop-sim <https://codebase.helmholtz.cloud/rock-it-secop/secop-sim>`_
-demo repository, you can start the simulation with:
+The demo uses Docker containers running simulated SECoP nodes. Clone the
+`secop-sim <https://codebase.helmholtz.cloud/rock-it-secop/secop-sim>`_ demo
+repository and start the simulation with:
 
 .. code-block:: bash
 
-    make sim      # Start Docker containers with SEC nodes
-    make frappy   # Start containers and Frappy GUI
+    make sim      # Create the Python environment and start the SEC nodes
+    make frappy   # The same, and open the Frappy GUI
 
-The demo creates two SECoP nodes:
+This tutorial uses two of its SECoP nodes:
 
-- **gas_dosing** on port 10801 - Controls mass flow controllers for different gases
-- **reactor_cell** on port 10802 - Controls temperature regulation and monitoring
+- **gas_dosing** on port 10801 - Mass flow controllers for different gases
+- **reactor_cell** on port 10802 - Temperature regulation and monitoring
+
+The notebook in the demo repository also covers the other nodes: gas analysis,
+sample changer and an abstraction layer for the gas supply.
 
 Setting Up the Run Engine
 --------------------------
@@ -31,6 +34,7 @@ First, we set up the Bluesky Run Engine with standard callbacks:
 
     from bluesky import RunEngine
     import bluesky.plan_stubs as bps
+    from bluesky.plan_stubs import rd
     from bluesky.plans import scan
     from bluesky.preprocessors import run_decorator
     from bluesky.callbacks.best_effort import BestEffortCallback
@@ -43,7 +47,8 @@ First, we set up the Bluesky Run Engine with standard callbacks:
     # Configure logging
     config_bluesky_logging(level='WARNING')
 
-    # Create Run Engine
+    # Create Run Engine. With call_returns_result, RE(plan) returns a result
+    # object, whose plan_result is the return value of the plan
     RE = RunEngine({}, call_returns_result=True)
 
     # Add Best Effort Callback for live plotting and table display
@@ -77,7 +82,7 @@ from the node's description upon connection:
 - ``"ERROR"``: Only errors
 
 The ``init_devices()`` context manager is part of ophyd-async and ensures proper
-connection and cleanup. Learn more about `device connection strategies
+connection. Learn more about `device connection strategies
 <https://blueskyproject.io/ophyd-async/main/explanations/device-connection-strategies.html>`_.
 
 Generating Class Files for Type Hints
@@ -102,8 +107,8 @@ IPython session using the RunEngine), run it on the bluesky event loop:
 Inside async code, simply ``await gas_dosing_introspected.class_from_instance()``.
 
 This writes one file per SEC node into ``secop_ophyd_devs/`` in your current working
-directory, e.g. ``Gas_dosing.py`` and ``Reactor_cell.py``, named after the generated node
-class. An ``__init__.py`` is also (re)generated there, making the directory an importable
+directory, ``Sim_gas_dosing.py`` and ``Sim_reactor_cell.py``, named after the generated node
+class. The name of the class comes from the ``equipment_id`` of the node. An ``__init__.py`` is also (re)generated there, making the directory an importable
 package that re-exports every generated node class. Regenerating always fully overwrites
 that node's file. You can specify a custom output directory:
 
@@ -115,10 +120,8 @@ that node's file. You can specify a custom output directory:
 
 
 Each generated class file contains declarative device definitions that match the
- structure of the SECoP node. Signals are annotated with their types,
- and commands are exposed as method stubs that get overwritten on ``.connect()``.
-
-
+structure of the SECoP node. Signals are annotated with their types, and commands
+with the types of their argument and result.
 
 .. warning::
 
@@ -132,12 +135,12 @@ Import the generated classes and instantiate your devices from the generated cla
 
 .. code-block:: python
 
-    from secop_ophyd_devs import Gas_dosing, Reactor_cell
+    from secop_ophyd_devs import Sim_gas_dosing, Sim_reactor_cell
 
     # once the class files are generated, instantiate your devices using the generated classes
     with init_devices():
-        gas_dosing = Gas_dosing('localhost:10801', loglevel="DEBUG")
-        reactor_cell = Reactor_cell('localhost:10802', loglevel="INFO")
+        gas_dosing = Sim_gas_dosing('localhost:10801', loglevel="DEBUG")
+        reactor_cell = Sim_reactor_cell('localhost:10802', loglevel="INFO")
 
 
 Now your IDE will provide autocompletion and type checking for all device attributes.
@@ -152,25 +155,23 @@ Setting Parameters
 
 .. code-block:: python
 
-    # Set the temperature ramp rate to 50 K/min
-    RE(bps.abs_set(reactor_cell.temperature_reg.ramp, 50))
+    # Set the temperature ramp rate to 500 °C/min
+    RE(bps.mv(reactor_cell.temperature_reg.ramp, 500))
 
 Scanning
 ~~~~~~~~
 
 .. code-block:: python
 
-    # Scan sample temperature from 25 to 100°C in 10 steps
+    # Scan the heater from 25 to 100 °C in 4 steps, and read the temperature at the sample
     RE(scan([reactor_cell.temperature_sam],
             reactor_cell.temperature_reg,
-            25, 100, 10))
+            25, 100, 4))
 
 Reading Values
 ~~~~~~~~~~~~~~
 
 .. code-block:: python
-
-    from bluesky.plan_stubs import rd
 
     def read_temperature():
         temp = yield from rd(reactor_cell.temperature_sam.value)
@@ -179,83 +180,83 @@ Reading Values
 
     RE(read_temperature())
 
-SECoP Commands as Bluesky Plans
---------------------------------
+SECoP Commands
+--------------
 
 SECoP commands are special operations implemented on the SEC node. In SECoP-Ophyd,
-they're exposed as instance methods that return Bluesky plans.
+they are ophyd-async ``Command`` devices, which plans call with the ``bps.execute``
+plan stub.
 
 Understanding Command Signatures
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Commands can have arguments and return values. From the generated node class file,
-you can see the signature:
+Commands can have an argument and a return value. The generated class file shows how a
+command is called:
 
 .. code-block:: python
 
-    @abstractmethod
-    def test_cmd(self, arg: dict[str, Any], wait_for_idle: bool = False) -> int:
-        """Testing with ophyd secop integration
+    test_cmd: Command[[dict[str, Any]], int]
+    """testing with ophyd secop integration
 
-        argument: StructOf(name=StringType(), id=IntRange(0, 1000), sort=BoolType())
-        result: IntRange()
-        """
+    Call as: test_cmd.execute(*, name: str, id: int, sort: bool, wait_for_idle: bool = False) -> int
+    """
 
-This command:
-
-- Takes a dict argument with 'name' (str), 'id' (int 0-1000), and 'sort' (bool)
-- Returns an integer
-- Optionally waits for the device to return to IDLE state
+The argument of this command is a SECoP struct. Its members 'name' (str), 'id' (int) and
+'sort' (bool) are passed as keyword arguments. The command returns an integer.
 
 Using Commands
 ~~~~~~~~~~~~~~
 
 .. code-block:: python
 
+    mfc = gas_dosing.massflow_contr1
+
     def run_command_example():
-        # Command with wait_for_idle=False (returns immediately)
-        result = yield from gas_dosing.massflow_contr1.test_cmd(
-            arg={'name': 'test', 'id': 245, 'sort': True},
-            wait_for_idle=False
+        status = yield from bps.execute(
+            mfc.test_cmd, group='cmd', wait=True, name='test', id=245, sort=True
         )
-        print(f"Command returned: {result}")
+        print(f"Command returned: {status.result()}")
 
     RE(run_command_example())
 
-The ``wait_for_idle`` Parameter
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Waiting for Completion
+~~~~~~~~~~~~~~~~~~~~~~
 
-SECoP commands should return quickly. If an operation takes time, the module
-communicates this via a BUSY state. Use ``wait_for_idle=True`` to wait for
-completion:
+SECoP commands return immediately. If an operation takes time, the module
+communicates this via a BUSY state. ``test_cmd`` sets the mass flow controller to a
+random target, which takes a few seconds to reach. To wait for that, wait until the module
+is IDLE again:
 
 .. code-block:: python
 
     def wait_for_completion():
-        # This will wait until the device returns to IDLE
-        result = yield from gas_dosing.massflow_contr1.test_cmd(
-            arg={'name': 'test', 'id': 245, 'sort': True},
-            wait_for_idle=True
+        yield from bps.execute(
+            mfc.test_cmd, group='cmd', wait=True, name='test', id=245, sort=True
         )
+        yield from bps.wait_for([mfc.wait_for_idle])
         print("Operation completed!")
 
     RE(wait_for_completion())
 
+For operations of less than 10 seconds, the argument ``wait_for_idle=True`` of the command
+does the same.
+
 Error Handling
 ~~~~~~~~~~~~~~
 
-Commands validate their arguments and raise errors for invalid inputs:
+If a command fails, for example because of an invalid argument, the plan ends with a
+``FailedStatus``. Its cause is the error of the SEC node:
 
 .. code-block:: python
 
+    from bluesky.utils import FailedStatus
+
     try:
-        # This will fail due to invalid name
-        RE(gas_dosing.massflow_contr1.test_cmd(
-            arg={'name': 'bad_name', 'id': 245, 'sort': True},
-            wait_for_idle=True
+        RE(bps.execute(
+            mfc.test_cmd, group='cmd', wait=True, name='bad_name', id=245, sort=True
         ))
-    except Exception as e:
-        print(f"Command failed: {e}")
+    except FailedStatus as e:
+        print(f"Command failed: {e.__cause__!r}")
 
 Advanced Example: Catalysis Experiment
 ---------------------------------------
@@ -269,7 +270,7 @@ Defining Gas Mixtures
 .. code-block:: python
 
     # Gas flows in ml/min for each mass flow controller
-    # Format: (MFC1, MFC2, MFC3) = (H2, He, CO)
+    # Format: (MFC1, MFC2, MFC3) = (N2, H2, CO)
     gas_flows = {
         "N2": (30, 0, 0),
         "H2": (0, 15, 0),
@@ -288,9 +289,7 @@ Gas Setting Plan
             gas_dosing.massflow_contr1, mfc_tuple[0],
             gas_dosing.massflow_contr2, mfc_tuple[1],
             gas_dosing.massflow_contr3, mfc_tuple[2],
-            group='mfc_setting'
         )
-        yield from bps.wait(group='mfc_setting', timeout=10)
         print(f"Gas set to {mfc_tuple}")
 
 Temperature Ramping with Data Collection
@@ -307,23 +306,24 @@ Temperature Ramping with Data Collection
         gas_sel : str
             Gas selection ('N2', 'H2', 'CO', 'Off')
         temp_setpoint : float
-            Target temperature in Kelvin
+            Target temperature in °C
         temp_ramp : float
-            Ramp rate in K/min
+            Ramp rate in °C/min
         interval : int
             Seconds between data acquisitions
         """
         # Set ramp rate
-        yield from bps.abs_set(reactor_cell.temperature_reg.ramp, float(temp_ramp), wait=True)
+        yield from bps.mv(reactor_cell.temperature_reg.ramp, temp_ramp)
 
         # Set gas atmosphere
         print(f"Setting gas to {gas_sel}")
         yield from set_gas(gas_flows[gas_sel])
 
         # Start temperature change
-        print(f"Ramping to {temp_setpoint} K at {temp_ramp} K/min")
-        from bluesky.utils import Msg
-        complete_status = yield Msg('set', reactor_cell.temperature_reg, temp_setpoint)
+        print(f"Ramping to {temp_setpoint} °C at {temp_ramp} °C/min")
+        complete_status = yield from bps.abs_set(
+            reactor_cell.temperature_reg, temp_setpoint, group='ramp'
+        )
 
         # Acquire data while ramping
         while not complete_status.done:
@@ -334,14 +334,19 @@ Temperature Ramping with Data Collection
             yield from bps.checkpoint()
             yield from bps.sleep(interval)
 
+        # Raises an error if the ramp has failed
+        yield from bps.wait('ramp')
+
         # Confirm target reached
         temp = yield from rd(reactor_cell.temperature_reg.value)
-        print(f"Temperature achieved: {temp} K")
+        print(f"Temperature achieved: {temp} °C")
 
 Dwell Plan
 ~~~~~~~~~~
 
 .. code-block:: python
+
+    import time
 
     def dwell(gas_sel, dwell_time, interval=10):
         """
@@ -356,15 +361,13 @@ Dwell Plan
         interval : int
             Seconds between data acquisitions
         """
-        from ophyd.status import Status
-
         # Set gas
         print(f"Setting gas to {gas_sel}")
         yield from set_gas(gas_flows[gas_sel])
 
         # Dwell with continuous acquisition
-        dwell_status = Status(timeout=dwell_time)
-        while not dwell_status.done:
+        end = time.monotonic() + dwell_time
+        while time.monotonic() < end:
             yield from bps.one_shot([
                 reactor_cell.temperature_reg,
                 reactor_cell.temperature_sam
@@ -389,15 +392,15 @@ Complete Catalysis Experiment
         @run_decorator(md=md)
         def inner_plan():
             # N2 purge at low temperature
-            yield from ramp(gas_sel='N2', temp_setpoint=308.15, temp_ramp=60)
+            yield from ramp(gas_sel='N2', temp_setpoint=35, temp_ramp=60)
             yield from dwell(gas_sel='N2', dwell_time=60)
 
             # H2 reduction at elevated temperature
-            yield from ramp(gas_sel='H2', temp_setpoint=398.15, temp_ramp=60)
+            yield from ramp(gas_sel='H2', temp_setpoint=125, temp_ramp=60)
             yield from dwell(gas_sel='H2', dwell_time=60)
 
             # CO exposure while cooling
-            yield from ramp(gas_sel='CO', temp_setpoint=308.15, temp_ramp=60)
+            yield from ramp(gas_sel='CO', temp_setpoint=35, temp_ramp=60)
             yield from dwell(gas_sel='Off', dwell_time=60)
 
         return (yield from inner_plan())
