@@ -25,6 +25,14 @@ from secop_ophyd.propertykeys import INTERFACE_CLASSES
 
 
 class SECoPNodeDevice(SECoPDevice):
+    """Device for a whole SEC node, and the entry point of SECoP-Ophyd. On connect,
+    it reads the node's description and creates a child device for every module.
+
+    :param sec_node_uri: address of the SEC node, ``host:port``
+    :param name: name of the device (default: the ``equipment_id`` of the node)
+    :param loglevel: logging level
+    :param logdir: directory of the log file (default: ``.secop-ophyd``)
+    """
 
     hinted_signals: list[str] = []
 
@@ -84,7 +92,8 @@ class SECoPNodeDevice(SECoPDevice):
         """Generate an annotated device class for this SEC node and write it
         to its own file, named after the generated node class, inside
         ``path_to_module`` (default: ``./secop_ophyd_devs/``). Any existing
-        file of that name is overwritten."""
+        file of that name is overwritten, and so is the ``__init__.py`` of the
+        directory: use one that holds only generated files."""
         # the code generator imports the device classes
         from secop_ophyd.codegen.generator import GenNodeCode
 

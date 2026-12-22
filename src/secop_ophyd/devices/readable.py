@@ -174,11 +174,15 @@ class SECoPReadableDevice(SECoPDevice, Triggerable, Subscribable):
     ):
         """Initializes the SECoPReadableDevice
 
-        :param secclient: SECoP client providing communication to the SEC Node
-        :type secclient: AsyncSecopClient
-        :param module_name: Name of the SEC Node module that is represented by
-            this device
-        :type module_name: str
+        Modules of a node are created by its `SECoPNodeDevice`. Create this
+        device yourself only to connect to a single module.
+
+        :param sri: address of the module, ``host:port:module``
+        :param name: name of the device (default: the name of the module)
+        :param connector: used internally, for a module of a node. Give either
+            ``sri`` or ``connector``
+        :param loglevel: logging level
+        :param logdir: directory of the log file (default: ``.secop-ophyd``)
         """
 
         self.value: SignalR
@@ -199,8 +203,12 @@ class SECoPReadableDevice(SECoPDevice, Triggerable, Subscribable):
         # TODO ensure status signals must be neither config nor read format
 
     async def wait_for_idle(self):
-        """asynchronously waits until module is IDLE again. this is helpful,
-        for running commands that are not done immediately
+        """Wait until the module is IDLE or in a warning state, e.g. after a command
+        that has started a longer operation.
+
+        There is no timeout, and a failed operation raises no error: in an ERROR
+        or DISABLED state, the wait goes on, except for an acquisition or its
+        controller.
         """
 
         self._logger.info(f"Waiting for {self.name} to be IDLE")

@@ -59,6 +59,8 @@ def warn_on_long_device_names(devices: Dict[str, Device]) -> None:
 
 
 class SECoPDevice(StandardReadable):
+    """Common base of the devices for SEC nodes and their modules. Also the device
+    of a module without a known interface class."""
 
     _clients: Dict[str, AsyncSecopClient] = {}
     _connector: SECoPDeviceConnector
@@ -282,6 +284,8 @@ class SECoPDevice(StandardReadable):
 
 
 class SECoPCommunicatorDevice(SECoPDevice):
+    """Device for a SECoP module with the interface class "Communicator". It has the
+    commands of the module, but no value or status."""
 
     hinted_signals: list[str] = []
 
