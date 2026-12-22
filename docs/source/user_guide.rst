@@ -33,7 +33,8 @@ The other examples in this guide use this ``RE`` and ``device``.
 
 The device tree is automatically built from the node's descriptive data during the ``init_devices()`` context.
 
-``init_devices()`` connects all devices that are created inside it, when its block ends. Before that, a device has no modules yet.
+``init_devices()`` connects all devices that are created inside it, when its block ends. Before that, a ``SECoPNodeDevice`` has no modules yet. A generated class (see
+:ref:`class-file-generation`) has them, but they cannot be used before they are connected.
 
 Device Naming
 ~~~~~~~~~~~~~
@@ -436,9 +437,9 @@ returns:
 ``stop()`` ends a running cycle with the module's ``stop`` command. If the module
 has none, ``stop()`` only logs a warning, and the cycle goes on until the SEC node
 ends it. When the
-RunEngine pauses, the device stops a cycle that it started itself. On resume,
-the RunEngine runs the plan again from its last checkpoint, which starts a new
-cycle.
+RunEngine pauses, the device stops a cycle that it started itself in the same way.
+On resume, the RunEngine runs the plan again from its last checkpoint. This starts a
+new cycle, unless the old one could not be stopped and is still running.
 
 Controllers and Channels
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -584,7 +585,9 @@ operations that may take longer, wait for the module separately:
     def home():
         yield from execute(device.module.home, group="cmd", wait=True)
         # raises an error if the module is not IDLE after 120 s
-        yield from wait_for([device.module.wait_for_idle], timeout=120)
+        (task,) = yield from wait_for([device.module.wait_for_idle], timeout=120)
+        # raises an error if the status could not be read
+        task.result()
 
     RE(home())
 
@@ -769,7 +772,7 @@ Connection Management
 ~~~~~~~~~~~~~~~~~~~~~
 
 Create devices inside the ``init_devices()`` context manager. A device that is
-created outside of it is not connected, and has no modules:
+created outside of it is not connected, and cannot be used:
 
 .. code-block:: python
 

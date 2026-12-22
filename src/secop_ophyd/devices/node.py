@@ -92,7 +92,8 @@ class SECoPNodeDevice(SECoPDevice):
         """Generate an annotated device class for this SEC node and write it
         to its own file, named after the generated node class, inside
         ``path_to_module`` (default: ``./secop_ophyd_devs/``). Any existing
-        file of that name is overwritten."""
+        file of that name is overwritten, and so is the ``__init__.py`` of the
+        directory: use one that holds only generated files."""
         # the code generator imports the device classes
         from secop_ophyd.codegen.generator import GenNodeCode
 

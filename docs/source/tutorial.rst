@@ -234,8 +234,10 @@ is IDLE again:
             mfc.test_cmd, group='cmd', wait=True, name='test', id=245, sort=True
         )
         # raises an error if the module is not IDLE after 60 s
-        yield from bps.wait_for([mfc.wait_for_idle], timeout=60)
-        print("The module is IDLE again")
+        (task,) = yield from bps.wait_for([mfc.wait_for_idle], timeout=60)
+        # raises an error if the status could not be read
+        task.result()
+        print("The module is no longer BUSY")
 
     RE(wait_for_completion())
 
