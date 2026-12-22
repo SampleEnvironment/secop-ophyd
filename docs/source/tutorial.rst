@@ -229,13 +229,16 @@ is IDLE again:
 
 .. code-block:: python
 
+    import asyncio
+
     def wait_for_completion():
         yield from bps.execute(
             mfc.test_cmd, group='cmd', wait=True, name='test', id=245, sort=True
         )
-        # raises an error if the module is not IDLE after 60 s
-        (task,) = yield from bps.wait_for([mfc.wait_for_idle], timeout=60)
-        # raises an error if the status could not be read
+        (task,) = yield from bps.wait_for(
+            [lambda: asyncio.wait_for(mfc.wait_for_idle(), timeout=60)]
+        )
+        # raises an error if the wait has failed or timed out
         task.result()
         print("The module is no longer BUSY")
 

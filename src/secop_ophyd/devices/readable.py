@@ -203,8 +203,12 @@ class SECoPReadableDevice(SECoPDevice, Triggerable, Subscribable):
         # TODO ensure status signals must be neither config nor read format
 
     async def wait_for_idle(self):
-        """asynchronously waits until module is IDLE again. this is helpful,
-        for running commands that are not done immediately
+        """Wait until the module is IDLE or in a warning state, e.g. after a command
+        that has started a longer operation.
+
+        There is no timeout, and a failed operation raises no error: in an ERROR
+        or DISABLED state, the wait goes on, except for an acquisition or its
+        controller.
         """
 
         self._logger.info(f"Waiting for {self.name} to be IDLE")

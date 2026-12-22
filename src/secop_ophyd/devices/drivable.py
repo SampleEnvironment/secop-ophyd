@@ -183,10 +183,11 @@ class SECoPCompositeMoveableDevice(
     class "Drivable" whose 'target' and/or 'value' is a struct or tuple.
 
     Behaves like `SECoPWritableDevice` for a struct/tuple, and can be stopped:
-    ``set()`` takes the whole target as a dict or tuple and is the only way to
-    change it, ``locate()`` returns setpoint and readback in the same form,
-    and ``read()`` has one data key per member. A move reports no progress
-    updates.
+    ``set()`` takes a struct/tuple target as a whole, as a dict or tuple, and is
+    the only way to change it, ``locate()`` returns such a setpoint or readback
+    in the same form, and ``read()`` has one data key per member. If only one of
+    'target' and 'value' is a struct/tuple, the other keeps its scalar or array
+    form. A move reports no progress updates.
     """
 
     def __init__(

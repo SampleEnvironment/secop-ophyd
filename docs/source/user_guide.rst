@@ -167,8 +167,8 @@ Interface class                 Device class
 ==============================  ==========================================================================
 
 The names of custom parameters and commands start with an underscore in SECoP.
-SECoP-Ophyd removes it: the parameter ``_heater_mode`` becomes ``heater_mode``. A name
-that SECoP itself defines keeps the underscore.
+SECoP-Ophyd removes it: the parameter ``_heater_mode`` becomes ``heater_mode``. If the rest of the name is one
+that SECoP itself defines, the underscore stays: ``_mode`` is still ``_mode``.
 
 Working with Signals
 --------------------
@@ -204,7 +204,8 @@ To record data, use modules or signals as detectors, for example in ``count``:
 Triggering a ``Readable`` module, as ``count`` does, asks the SEC node for a fresh
 ``value``. The events of a module have its ``value`` and, if it is settable, its
 ``target``. The data key of the ``value`` is ``<node>-<module>-value``, or just
-``<node>-<module>`` for a ``Drivable`` with a scalar or array target. The other
+``<node>-<module>`` for a ``Drivable`` whose ``target`` and ``value``
+are scalars or arrays. The other
 parameters are recorded once, as configuration, unless the SEC node or a generated
 class marks them for reading. Bluesky ignores a signal that is listed together with
 its own module, so list the ``value`` signal instead of the module in that case.
@@ -320,7 +321,7 @@ Devices with a Struct or Tuple Target
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``target`` and ``value`` of a ``Writable`` or ``Drivable`` module may be a
-SECoP struct or tuple. Such a ``Drivable`` is a
+SECoP struct or tuple. A ``Drivable`` where this is so for at least one of them is a
 :class:`~secop_ophyd.devices.drivable.SECoPCompositeMoveableDevice`; the class is
 chosen automatically when the node is connected and when device classes are
 generated. A ``Writable`` is a
@@ -348,6 +349,9 @@ arrays:
 
     # one member of the readback
     x = RE(rd(device.xy_stage.value_x)).plan_result  # 1.0
+
+If only one of ``target`` and ``value`` is a struct or tuple, the other one keeps its
+scalar or array form.
 
 ``set()`` is the only way to change a struct or tuple target: there is no
 signal-level ``target.set()``, and the member signals are read-only. In a generated device
@@ -580,21 +584,24 @@ operations that may take longer, wait for the module separately:
 
 .. code-block:: python
 
+    import asyncio
     from bluesky.plan_stubs import wait_for
 
     def home():
         yield from execute(device.module.home, group="cmd", wait=True)
-        # raises an error if the module is not IDLE after 120 s
-        (task,) = yield from wait_for([device.module.wait_for_idle], timeout=120)
-        # raises an error if the status could not be read
+        (task,) = yield from wait_for(
+            [lambda: asyncio.wait_for(device.module.wait_for_idle(), timeout=120)]
+        )
+        # raises an error if the wait has failed or timed out
         task.result()
 
     RE(home())
 
 ``wait_for_idle()`` returns when the module is IDLE or in a warning state. It
 does not raise an error if the operation fails: while the module is in an ERROR
-or DISABLED state, it keeps waiting, so always give a timeout. For an acquisition
-module it returns in that case, so check the status afterwards.
+or DISABLED state, it keeps waiting, so always give a timeout. For the
+interface classes ``Acquisition`` and ``AcquisitionController`` it returns in that
+case, so check the status afterwards.
 
 
 .. _class-file-generation:
