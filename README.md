@@ -22,6 +22,12 @@ uv run pytest                    # run the tests
 uv run pre-commit install        # run the checks on every commit
 ```
 
+Building the documentation needs Python 3.13 or newer:
+
+```bash
+uv run --python 3.13 --group docs make -C docs html
+```
+
 The pre-commit mypy hook runs through `uv run`, so uv must be on your `PATH`.
 `uv run` also syncs `.venv` to `uv.lock`; to keep a locally installed
 development version of a dependency, commit with `UV_NO_SYNC=1 git commit`.

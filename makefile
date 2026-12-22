@@ -10,7 +10,7 @@ venv: .venv/touchfile
 
 .venv/touchfile: pyproject.toml
 	uv venv --python 3.11
-	uv sync --all-groups
+	uv sync
 	touch .venv/touchfile
 
 

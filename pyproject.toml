@@ -42,7 +42,12 @@ dev = [
     'ophyd',
     'python-dotenv',
     'bluesky',
-    "sphinx !=4.1.0, !=4.1.1, !=4.1.2, !=4.2.0",
+    "tiled[server]>=0.2.24",
+    "bluesky-tiled-plugins>=2.0.13",
+]
+docs = [
+    "sphinx>=9.2",
+    "docutils>=0.23.1",
     "sphinx-click",
     "sphinx-copybutton",
     "pydata-sphinx-theme",
@@ -51,9 +56,11 @@ dev = [
     "sphinx-autodoc2",
     "myst-parser",
     "numpydoc",
-    "tiled[server]>=0.2.21",
-    "bluesky-tiled-plugins>=2.0.13",
 ]
+
+# sphinx releases that allow a patched docutils need Python 3.13
+[tool.uv.dependency-groups]
+docs = { requires-python = ">=3.13" }
 
 
 
