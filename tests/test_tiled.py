@@ -13,11 +13,15 @@ import bluesky.plan_stubs as bps
 import numpy as np
 import pytest
 from bluesky.plans import count
+from bluesky.run_engine import call_in_bluesky_event_loop
 from bluesky_tiled_plugins import TiledWriter
+from ophyd_async.core import soft_signal_rw
 from tiled.client import from_uri
+from tiled.client.utils import ClientError
 from tiled.server import SimpleTiledServer
 
 from secop_ophyd.devices import AcquisitionGoal, SECoPNodeDevice
+from secop_ophyd.devices.base import TILED_MAX_NAME_LENGTH
 
 NUM_EVENTS = 3
 
@@ -67,13 +71,33 @@ def assert_stored_matches_emitted(primary, emitted: dict[str, list]) -> dict:
     return stored
 
 
+async def _named_signal(length: int):
+    signal = soft_signal_rw(float, 1.0, name="x" * length)
+    await signal.connect()
+    return signal
+
+
+def test_tiled_max_name_length(run_to_tiled):
+    """TILED_MAX_NAME_LENGTH is the longest data key that tiled stores."""
+    signal = call_in_bluesky_event_loop(_named_signal(TILED_MAX_NAME_LENGTH))
+    run, emitted = run_to_tiled(count([signal], num=NUM_EVENTS))
+    assert_stored_matches_emitted(run["primary"], emitted)
+
+
+def test_tiled_rejects_longer_name(run_to_tiled):
+    signal = call_in_bluesky_event_loop(_named_signal(TILED_MAX_NAME_LENGTH + 1))
+    with pytest.raises(ClientError, match="Invalid SQL identifier"):
+        run_to_tiled(count([signal], num=NUM_EVENTS))
+
+
 def test_tiled_composite_parameters(
     nested_node: SECoPNodeDevice, run_to_tiled  # noqa: N803
 ):
     """Struct/tuple parameters are split into atomic member signals; every
     member must land in tiled as its own column with a proper dtype."""
-    # tiled stores every data key as an SQL column, which is limited to 63
-    # bytes -- the default node name (equipment id) is too long for that
+    # tiled stores every data key as an SQL column, whose name must
+    # not be longer than TILED_MAX_NAME_LENGTH -- the default node name
+    # (equipment id) is too long for that
     nested_node.set_name("nest")
 
     modules = [

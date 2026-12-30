@@ -45,16 +45,19 @@ def is_read_signal(device: StandardReadable, signal: SignalR | SignalRW) -> bool
     return False
 
 
-TILED_MAX_NAME_LENGTH = 63
+# Tiled stores data keys as SQL columns, whose names have at most 63 bytes. For
+# every data key it also stores the timestamps, in a column "ts_<data key>".
+TILED_MAX_NAME_LENGTH = 63 - len("ts_")
 
 
 def warn_on_long_device_names(devices: Dict[str, Device]) -> None:
     """Warn for every device whose name exceeds the tiled storage limit."""
     for dev in devices.values():
-        if len(dev.name) > TILED_MAX_NAME_LENGTH:
+        length = len(dev.name.encode("utf-8"))
+        if length > TILED_MAX_NAME_LENGTH:
             warnings.warn(
                 f"Device name: '{dev.name}' is too long for tiled storage "
-                f"({len(dev.name)}>{TILED_MAX_NAME_LENGTH} chars)"
+                f"({length}>{TILED_MAX_NAME_LENGTH} bytes)"
             )
 
 
@@ -151,7 +154,10 @@ class SECoPDevice(StandardReadable):
         if not self._name_given and not self._auto_named:
             self._auto_name(mock=bool(mock))
 
-        warn_on_long_device_names(walk_devices(self))
+        # modules connect before their node has its final name: the node checks
+        # the names of the whole tree
+        if not isinstance(self.parent, SECoPDevice):
+            warn_on_long_device_names(walk_devices(self))
 
     def _auto_name(self, mock: bool) -> None:
         if self._module is not None:
