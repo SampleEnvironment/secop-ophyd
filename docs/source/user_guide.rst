@@ -54,14 +54,13 @@ By default, a device gets the SEC node's ``equipment_id`` as its name when it co
     print(magnet.name)  # "my_magnet"
 
 The names of modules and signals start with the name of the node, for example
-``my_magnet-field-ramp``. They are the data keys in the Bluesky documents. A
-warning is given for names of more than 63 characters, which are too long for
-Tiled's storage; a shorter ``name`` for the node helps.
+``my_magnet-field-ramp``. They are the data keys in the Bluesky documents. Tiled
+limits their length, so keep the name of the node short, see :ref:`name-length`.
 
-Connection Parameters
-~~~~~~~~~~~~~~~~~~~~~
+SECoPNodeDevice Arguments
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The :class:`~secop_ophyd.devices.node.SECoPNodeDevice` constructor accepts the following parameters:
+The :class:`~secop_ophyd.devices.node.SECoPNodeDevice` constructor accepts the following arguments:
 
 - ``sec_node_uri`` (required): Connection string in ``'host:port'`` format
 
@@ -170,8 +169,114 @@ The names of custom parameters and commands start with an underscore in SECoP.
 SECoP-Ophyd removes it: the parameter ``_heater_mode`` becomes ``heater_mode``. If the rest of the name is one
 that SECoP itself defines, the underscore stays: ``_mode`` is still ``_mode``.
 
+.. _restrictions:
+
+Restrictions on Datatypes and Names
+-----------------------------------
+
+SECoP allows more than Bluesky and Tiled can record. A SEC node can follow the
+SECoP specification and still have parameters that SECoP-Ophyd leaves out, or
+names that Tiled does not store. Check these two points before you use a new SEC
+node, and keep them in mind when you develop one:
+
+- **Datatypes:** use scalar parameters where possible. Structs and tuples are
+  split into their members, and must not be nested.
+- **Names:** keep the names of nodes, modules and parameters short. Together they
+  must not be longer than 60 characters.
+
+.. _struct-tuple-parameters:
+
+Struct and Tuple Parameters
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Bluesky event can only hold scalars and arrays. SECoP-Ophyd therefore splits a
+parameter that is a SECoP struct or tuple into several signals:
+
+- **Reading:** each member gets its own read-only signal, named
+  ``<parameter>_<member>`` for a struct, and ``<parameter>_0``,
+  ``<parameter>_1``, ... for a tuple. The ``status`` of a module is a tuple, so it
+  becomes ``status_0`` (the status code) and ``status_1`` (the status text).
+- **Writing:** members cannot be written one by one. If the parameter is
+  writable, an additional write-only signal, named like the parameter itself,
+  writes the whole struct or tuple. It takes a ``dict`` for a struct and a
+  ``tuple`` for a tuple. The ``target`` of a ``Writable`` or ``Drivable`` module is
+  set through the module instead, see :ref:`composite-target`.
+
+This only works for one level. The members must be scalars or arrays of scalars:
+
+=======================================  ==============================
+Datatype of the parameter                Result
+=======================================  ==============================
+Scalar, or array of scalars              One signal
+Struct or tuple of scalars and arrays    One signal per member
+Struct or tuple in a struct or tuple     No signal
+Array of structs or tuples               No signal
+=======================================  ==============================
+
+.. warning::
+
+   A parameter without a signal can be neither read nor set in a plan, and is not
+   recorded. A Python warning names it when the device connects. If it is a
+   parameter that the module's interface class needs, such as ``value`` or
+   ``target``, the device cannot connect at all.
+
+If you develop a SEC node, prefer several scalar parameters over a struct or tuple.
+Each of them can then be read, set and recorded on its own, and works with all
+Bluesky plans: ``scan`` and ``mvr``, for example, cannot move a module with a struct
+or tuple as its target. Use a struct or tuple only for values that must be set
+together, and keep it flat.
+
+.. _name-length:
+
+Length of Names
+~~~~~~~~~~~~~~~
+
+The name of a signal joins all names on the way to it in the device tree:
+
+.. code-block:: text
+
+    <node>-<module>-<parameter>
+    <node>-<module>-<parameter>_<member>    (struct or tuple)
+
+This name is the data key in the Bluesky documents. Tiled stores the data keys of
+events as SQL columns, whose names can have at most 63 bytes. For each data key it
+also stores a column for the timestamps, with ``ts_`` in front. This leaves **60
+characters** for the name of a signal, fewer with non-ASCII characters.
+
+That is used up quickly, most of all by struct members. This name has 73
+characters:
+
+.. code-block:: text
+
+    sample_environment_reactor-gas_operation_mode-target_gas_source_selection
+
+If a signal with a longer name is recorded in events while a ``TiledWriter`` is
+subscribed, the plan fails with an error such as ``Invalid SQL identifier ... max bytes is
+63``. Signals that are recorded as configuration are not affected.
+
+The ``equipment_id`` of the SEC node, which is the default name of the device, is
+often the longest part. You can replace it without changing the SEC node:
+
+.. code-block:: python
+
+    with init_devices():
+        reactor = SECoPNodeDevice('192.168.1.100:10767', name='reactor')
+
+The name above becomes ``reactor-gas_operation_mode-target_gas_source_selection``,
+with 54 characters.
+
+.. note::
+
+   When a device connects, a Python warning lists the names that are too long for
+   Tiled. At present it only appears above 63 characters, so names of 61 to
+   63 characters fail without a warning. It also lists signals that are not recorded in
+   events, for which the length does not matter.
+
 Working with Signals
 --------------------
+
+The signals of struct and tuple parameters are described in
+:ref:`struct-tuple-parameters`.
 
 Reading Signals
 ~~~~~~~~~~~~~~~
@@ -278,26 +383,6 @@ For a movable device like a temperature controller, you can set the target it sh
 .. note::
 
    For ``Writable`` and ``Drivable`` modules, prefer module-level ``set()`` to ensure operations complete before proceeding. A ``Writable`` (:class:`~secop_ophyd.devices.writable.SECoPWritableDevice`) is set the same way as a ``Drivable``, but has no ``stop()``. For other parameters, use signal-level ``set()``.
-
-Struct and Tuple Parameters
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A Bluesky event can only hold scalars and arrays. A parameter that is a SECoP
-struct or tuple therefore becomes one read-only signal per member, named
-``<parameter>_<member>``, or ``<parameter>_0``, ``<parameter>_1``, ... for a
-tuple. The ``status`` of a module is a tuple, so it becomes ``status_0`` (the
-status code) and ``status_1`` (the status text).
-
-If the parameter is writable, the whole struct or tuple is written with an
-additional write-only signal, named like the parameter itself. It takes a ``dict``
-for a struct and a ``tuple`` for a tuple. The ``target``
-of a ``Writable`` or ``Drivable`` module is different, see
-:ref:`composite-target`.
-
-A struct or tuple that is nested in another struct, tuple or array gets no
-signal. A warning names the parameter when the device connects. If it is a
-parameter that the module's interface class needs, such as ``value`` or
-``target``, the device cannot connect.
 
 Arrays of Variable Length
 ~~~~~~~~~~~~~~~~~~~~~~~~~
