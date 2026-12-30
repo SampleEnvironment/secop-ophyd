@@ -128,6 +128,13 @@ html_theme_options = {
     "show_toc_level": 3,
 }
 
+# These pages have no subpages, so their section navigation would be empty
+html_sidebars = {
+    "getting_started": [],
+    "tutorial": [],
+    "user_guide": [],
+}
+
 html_logo = "../images/logo.svg"
 html_favicon = "../images/favicon.ico"
 

@@ -3,10 +3,6 @@ User Guide
 
 This guide covers common usage patterns and best practices for SECoP-Ophyd.
 
-.. contents:: Table of Contents
-   :local:
-   :depth: 2
-
 Device Connection
 -----------------
 
