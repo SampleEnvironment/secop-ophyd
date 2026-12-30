@@ -237,7 +237,7 @@ async def acquisition_node_no_re(acquisition_sim):
 def acquisition_node(RE, acquisition_sim):  # noqa: N803
     with init_devices():
         acquisition = SECoPNodeDevice(sec_node_uri=acquisition_sim.uri)
-    # short names: tiled limits data keys to 63 characters
+    # short names: tiled limits data keys to 60 bytes
     acquisition.set_name("acq")
     return acquisition
 
