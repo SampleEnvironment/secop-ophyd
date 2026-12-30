@@ -263,10 +263,9 @@ with 54 characters.
 
 .. note::
 
-   When a device connects, a Python warning lists the names that are too long for
-   Tiled. At present it only appears above 63 characters, so names of 61 to
-   63 characters fail without a warning. It also lists signals that are not recorded in
-   events, for which the length does not matter.
+   When a device connects, a Python warning is given for every name that is too long
+   for Tiled. This includes signals that are not recorded in events, for which the
+   length does not matter.
 
 Working with Signals
 --------------------
