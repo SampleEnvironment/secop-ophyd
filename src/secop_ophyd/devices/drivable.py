@@ -119,13 +119,17 @@ class SECoPMoveableDevice(SECoPDrivableBase, StandardMovable[SignalDatatypeT]):
         loglevel=logging.INFO,
         logdir: str | None = None,
     ):
-        """Initialize SECoPMovableDevice
+        """Initializes the SECoPMoveableDevice
 
-        :param secclient: SECoP client providing communication to the SEC Node
-        :type secclient: AsyncSecopClient
-        :param module_name: ame of the SEC Node module that is represented by
-            this device
-        :type module_name: str
+        Modules of a node are created by its `SECoPNodeDevice`. Create this
+        device yourself only to connect to a single module.
+
+        :param sri: address of the module, ``host:port:module``
+        :param name: name of the device (default: the name of the module)
+        :param connector: used internally, for a module of a node. Give either
+            ``sri`` or ``connector``
+        :param loglevel: logging level
+        :param logdir: directory of the log file (default: ``.secop-ophyd``)
         """
 
         self.target: SignalRW
@@ -179,10 +183,11 @@ class SECoPCompositeMoveableDevice(
     class "Drivable" whose 'target' and/or 'value' is a struct or tuple.
 
     Behaves like `SECoPWritableDevice` for a struct/tuple, and can be stopped:
-    ``set()`` takes the whole target as a dict or tuple and is the only way to
-    change it, ``locate()`` returns setpoint and readback in the same form,
-    and ``read()`` has one data key per member. A move reports no progress
-    updates.
+    ``set()`` takes a struct/tuple target as a whole, as a dict or tuple, and is
+    the only way to change it, ``locate()`` returns such a setpoint or readback
+    in the same form, and ``read()`` has one data key per member. If only one of
+    'target' and 'value' is a struct/tuple, the other keeps its scalar or array
+    form. A move reports no progress updates.
     """
 
     def __init__(

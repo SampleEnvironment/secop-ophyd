@@ -88,9 +88,7 @@ intersphinx_mapping = {
 }
 
 # Set copy-button to ignore python and bash prompts
-copybutton_prompt_text = (
-    r">>> |\\.\\.\\. |\\$ |In \\[\\d*\\]: | {2,5}\\.\\.\\.: | {5,8}: "
-)
+copybutton_prompt_text = r">>> |\.\.\. |\$ |In \[\d*\]: | {2,5}\.\.\.: | {5,8}: "
 copybutton_prompt_is_regexp = True
 
 
@@ -128,6 +126,13 @@ html_theme_options = {
     ],
     "navigation_with_keys": False,
     "show_toc_level": 3,
+}
+
+# These pages have no subpages, so their section navigation would be empty
+html_sidebars = {
+    "getting_started": [],
+    "tutorial": [],
+    "user_guide": [],
 }
 
 html_logo = "../images/logo.svg"

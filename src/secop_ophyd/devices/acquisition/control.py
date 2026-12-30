@@ -388,7 +388,7 @@ class SECoPAcquisitionControllerDevice(
     channel. ``prepare()`` takes the goals of the channels by role
     (``{"t": AcquisitionGoal(goal=10, enable=True)}``) or None, and
     ``collect_pages()`` hands over one stream per channel, named after the
-    channel. See `_AcquisitionControl` for the details of a cycle.
+    channel.
     """
 
     hinted_signals: list[str] = []
